@@ -146,10 +146,10 @@ def scrape_bidsandtenders_feed(limit: int = 50) -> None:
 
 @app.command("diagnose-bidsandtenders")
 def diagnose_bidsandtenders(rows: int = 5) -> None:
-    """Probe the Bids & Tenders portal and save what it answers to data/debug/.
+    """Probe Bids & Tenders and save what it answers to data/debug/bidsandtenders/.
 
-    Run this when the Bids & Tenders scraper fails: it shows which step breaks
-    (landing page, search request, detail page) and keeps the raw answers.
+    Checks the all-organizations search (the main source), then the
+    bids.bidsandtenders.ca portal (the fallback), then one detail page.
     """
     import json
 
@@ -157,49 +157,62 @@ def diagnose_bidsandtenders(rows: int = 5) -> None:
 
     debug_dir = settings.data_dir / "debug" / "bidsandtenders"
     debug_dir.mkdir(parents=True, exist_ok=True)
+    sample_url: str | None = None
+    failed = False
 
     with BidsAndTendersConnector(page_size=max(rows, 1)) as connector:
-        print(f"[bold]1. Landing page[/bold] {connector.landing_url}")
+        print(f"[bold]1. All-organizations search[/bold] {connector.search_url}")
         try:
-            connector._load_search_context()
+            url = connector._search_page_url(0, 25)
+            response = connector._send("GET", url, headers=connector._html_headers())
+            (debug_dir / "search_page_0.html").write_text(response.text, encoding="utf-8")
+            connector._check_html_response(response, "all-organizations search")
+            records, total = connector._parse_search_html(response.text, str(response.url))
+            items = [connector._search_record_to_item(r) for r in records]
+            with_org = sum(1 for i in items if i.organization)
+            with_close = sum(1 for i in items if i.closing_date)
+            status = "[green]OK[/green]" if items and with_org and with_close else "[yellow]CHECK[/yellow]"
+            print(
+                f"{status} rows={len(items)} total={total} "
+                f"with organization={with_org} with closing date={with_close}"
+            )
+            for item in items[:rows]:
+                print(f" - {item.title} | {item.organization} | closes {item.closing_date} | {item.url}")
+            if items:
+                sample_url = str(items[0].url)
+            else:
+                failed = True
         except Exception as exc:
+            failed = True
             print(f"[red]FAILED[/red] {type(exc).__name__}: {exc}")
-            raise typer.Exit(code=1) from exc
-        print(
-            f"[green]OK[/green] home={connector.home_path} node={connector.node_id} "
-            f"token={'yes' if connector.request_verification_token else 'no'}"
-        )
 
-        print("[bold]2. Search request[/bold]")
+        print(f"[bold]2. Fallback portal[/bold] {connector.landing_url}")
         try:
             data = connector._request_search_page(page_num=1, page_size=max(rows, 1))
+            tenders = data.get("tenders") or []
+            (debug_dir / "portal_page_1.json").write_text(
+                json.dumps(data, indent=2, ensure_ascii=False, default=str), encoding="utf-8"
+            )
+            print(f"[green]OK[/green] rows={len(tenders)} total={data.get('totalCount')}")
+            if not sample_url:
+                portal_items = [connector._tender_to_item(t) for t in tenders if isinstance(t, dict)]
+                sample_url = next((str(i.url) for i in portal_items if i is not None), None)
         except Exception as exc:
             print(f"[red]FAILED[/red] {type(exc).__name__}: {exc}")
-            raise typer.Exit(code=1) from exc
-        tenders = data.get("tenders") or []
-        (debug_dir / "search_page_1.json").write_text(
-            json.dumps(data, indent=2, ensure_ascii=False, default=str), encoding="utf-8"
-        )
-        print(f"[green]OK[/green] rows={len(tenders)} total={data.get('totalCount')}")
-        if tenders and isinstance(tenders[0], dict):
-            print(f"Row keys: {sorted(tenders[0].keys())}")
 
-        items = [connector._tender_to_item(t) for t in tenders if isinstance(t, dict)]
-        items = [item for item in items if item is not None]
-        for item in items[:rows]:
-            print(f" - {item.title} | {item.organization} | closes {item.closing_date} | {item.url}")
-
-        if items:
-            print("[bold]3. Detail page[/bold]")
+        if sample_url:
+            print(f"[bold]3. Detail page[/bold] {sample_url}")
             try:
-                html = connector.fetch_notice_html(str(items[0].url))
+                html = connector.fetch_notice_html(sample_url)
+                (debug_dir / "detail_sample.html").write_text(html, encoding="utf-8")
+                print(f"[green]OK[/green] {len(html)} characters")
             except Exception as exc:
+                failed = True
                 print(f"[red]FAILED[/red] {type(exc).__name__}: {exc}")
-                raise typer.Exit(code=1) from exc
-            (debug_dir / "detail_sample.html").write_text(html, encoding="utf-8")
-            print(f"[green]OK[/green] {len(html)} characters")
 
     print(f"Raw answers saved in {debug_dir}")
+    if failed:
+        raise typer.Exit(code=1)
 
 
 @app.command("scrape-ontario-tenders-feed")

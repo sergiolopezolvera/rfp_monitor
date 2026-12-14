@@ -1,9 +1,10 @@
 import json
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.logger import logger
-from app.models import ScrapeRun
+from app.models import Opportunity, ScrapeRun
 from app.parsers.bidsandtenders_parser import parse_bidsandtenders_notice
 from app.parsers.canadabuys_parser import parse_canadabuys_notice
 from app.parsers.chiefsofontario_parser import parse_chiefs_of_ontario_notice
@@ -11,6 +12,7 @@ from app.parsers.merx_parser import parse_merx_notice
 from app.parsers.nationtalk_parser import parse_nationtalk_notice
 from app.parsers.ontariotenders_parser import parse_ontario_tenders_notice
 from app.repositories.opportunities import (
+    get_opportunity_by_source_and_url,
     get_or_create_opportunity,
     list_opportunities_for_detail_fetch,
     update_opportunity,
@@ -79,6 +81,17 @@ def _finish_run(
 def _bidsandtenders_detail_text(item) -> str | None:
     parts = [part for part in (item.summary, item.description) if part]
     return "\n\n".join(parts) if parts else None
+
+
+def _find_bidsandtenders_by_record_id(db: Session, source_id: int, record_id: str | None):
+    if not record_id:
+        return None
+    return db.scalar(
+        select(Opportunity)
+        .where(Opportunity.source_id == source_id, Opportunity.source_record_id == record_id)
+        .order_by(Opportunity.id.asc())
+        .limit(1)
+    )
 
 
 def _update_bidsandtenders_feed_metadata(db: Session, opp, item) -> bool:
@@ -471,12 +484,20 @@ def ingest_bidsandtenders_feed(db: Session, limit: int = 50) -> list[tuple[str, 
                 skipped_count += 1
                 continue
 
+            # The same bid can be stored under the portal URL from earlier runs;
+            # match it by tender ID and move it to the buyer-site URL.
+            previous = _find_bidsandtenders_by_record_id(db, source.id, item.source_record_id)
+            if previous is not None and previous.url != str(item.url):
+                if get_opportunity_by_source_and_url(db, source_id=source.id, url=str(item.url)) is None:
+                    update_opportunity(db, previous, url=str(item.url))
+
             opportunity, created = get_or_create_opportunity(
                 db,
                 source_id=source.id,
                 url=str(item.url),
                 title=item.title,
                 description_raw=_bidsandtenders_detail_text(item),
+                notice_type=item.notice_type,
                 organization=item.organization,
                 publication_date=item.date_published.date() if item.date_published else None,
                 closing_date=item.closing_date.date() if item.closing_date else None,

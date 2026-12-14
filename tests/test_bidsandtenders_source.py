@@ -4,7 +4,7 @@ from app.sources.bidsandtenders import BidsAndTendersConnector
 
 
 def test_fetch_feed_items_extracts_clean_table_metadata() -> None:
-    connector = BidsAndTendersConnector()
+    connector = BidsAndTendersConnector(search_url=None)
     connector._request_search_page = lambda **_: {
         "tenders": [
             {
@@ -35,7 +35,7 @@ def test_fetch_feed_items_extracts_clean_table_metadata() -> None:
 
 
 def test_fetch_feed_items_extracts_current_search_payload() -> None:
-    connector = BidsAndTendersConnector()
+    connector = BidsAndTendersConnector(search_url=None)
     connector._request_search_page = lambda **_: {
         "tenders": [
             {

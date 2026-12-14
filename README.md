@@ -47,18 +47,24 @@ also keep the reason in `scrape_runs.log_summary`.
 
 ## Troubleshooting Bids & Tenders
 
-The connector reads `https://bids.bidsandtenders.ca/Module/Tenders/en` as a normal page to get
-the search `NodeId` and anti-forgery token, then calls the JSON search endpoint
-`/Module/Tenders/en/Tender/Search/{NodeId}`. If the portal changes, run:
+Bids come from the all-organizations search that bids&tenders publishes on
+bidsandtenders.com (`https://opportunities.bidsandtenders.com/bid-opportunities/Embed`,
+about a thousand open bids from every buyer). Each row links to the buyer's own site,
+which is where "Read details" goes.
+
+If that page fails or its layout changes, the connector falls back to the search on
+`bids.bidsandtenders.ca`, which only lists the few buyers without their own site. To see
+which step fails, run:
 
 ```bash
 python main.py diagnose-bidsandtenders
 ```
 
-It reports which step fails (landing page, search, detail page), prints the keys of the
-search rows, and saves the raw answers in `data/debug/bidsandtenders/`. A "blocked" error
-means the portal answered a bot challenge; that happens more often from cloud servers than
-from a home connection.
+It checks the search, the fallback portal and one detail page, prints a few rows, and
+saves the raw pages in `data/debug/bidsandtenders/` (send `search_page_0.html` along if
+the search rows come back without organization or closing date). A "blocked" error means
+the site answered a bot challenge; that happens more often from cloud servers than from a
+home connection.
 
 ## Tests and lint
 

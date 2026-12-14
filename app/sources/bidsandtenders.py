@@ -1,6 +1,16 @@
-"""Connector for the bids&tenders public portal (https://bids.bidsandtenders.ca).
+"""Connector for bids&tenders.
 
-The portal is an ASP.NET MVC app. Listing works in two steps:
+Listing comes from the cross-organization search that bids&tenders embeds on
+bidsandtenders.com (``https://opportunities.bidsandtenders.com/bid-opportunities/Embed``).
+It is a server-rendered page of open bids from every buyer (St. John's, Halifax,
+London...), each row linking to the buyer's own site
+(``https://<buyer>.bidsandtenders.ca/Module/Tenders/en/Tender/Detail/<guid>``).
+
+If that page fails or cannot be read, the connector falls back to the search on
+``bids.bidsandtenders.ca``. That portal only lists the few buyers without their own
+site, which is why it found ~7 bids per run.
+
+The fallback portal is an ASP.NET MVC app. Listing there works in two steps:
 
 1. GET the landing page (``/Module/Tenders/en``) as a normal browser page. It holds
    hidden inputs with the module ``Home`` path, the ``NodeId`` used by the search
@@ -18,19 +28,32 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from pydantic import ValidationError
 
 from app.logger import logger
 from app.schemas import FeedOpportunity
 
 BIDS_AND_TENDERS_BASE_URL = "https://bids.bidsandtenders.ca"
+OPPORTUNITIES_SEARCH_URL = "https://opportunities.bidsandtenders.com/bid-opportunities/Embed"
 DEFAULT_HOME_PATH = "/Module/Tenders/en"
+# Closing times are shown to bidders in Canadian local time; ISO UTC values from the
+# search are shifted to Eastern Standard Time before the date is kept.
+DISPLAY_UTC_OFFSET = timezone(timedelta(hours=-5))
+ISO_DATETIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?")
+TOTAL_RESULTS_RES = [
+    re.compile(r"of\s+([\d,]+)\s+results", re.IGNORECASE),
+    re.compile(r"([\d,]+)\s+bids?\s+found", re.IGNORECASE),
+]
+INLINE_LABEL_RE = re.compile(
+    r"^(organization|buyer|closing date|close date|publish(?:ed)? date|status|bid type|fees? apply)\s*:\s*(.+)$",
+    re.IGNORECASE,
+)
 
 TIMEZONE_SUFFIX_RE = re.compile(r"\s+\(([A-Z]{2,5})\)$")
 BARE_TIMEZONE_SUFFIX_RE = re.compile(r"\s+(?!AM$|PM$)([A-Z]{2,5})$")
@@ -144,6 +167,7 @@ class BidsAndTendersConnector:
         self,
         base_url: str = BIDS_AND_TENDERS_BASE_URL,
         *,
+        search_url: str | None = OPPORTUNITIES_SEARCH_URL,
         client: httpx.Client | None = None,
         page_size: int = 25,
         max_pages: int = 40,
@@ -152,6 +176,7 @@ class BidsAndTendersConnector:
         retry_backoff: float = 1.5,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.search_url = search_url
         self.home_path = DEFAULT_HOME_PATH
         self.node_id: str | None = None
         self.request_verification_token: str | None = None
@@ -280,9 +305,13 @@ class BidsAndTendersConnector:
         text = BARE_TIMEZONE_SUFFIX_RE.sub("", text)
 
         try:
-            return datetime.fromisoformat(text.replace("Z", "+00:00")).replace(tzinfo=None)
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         except ValueError:
             pass
+        else:
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(DISPLAY_UTC_OFFSET)
+            return parsed.replace(tzinfo=None)
 
         candidates = [
             "%m/%d/%Y %I:%M:%S %p",
@@ -636,6 +665,19 @@ class BidsAndTendersConnector:
         )
 
     def fetch_feed_items(self, limit: int = 50) -> list[FeedOpportunity]:
+        """Open bids from every buyer; falls back to the bids.bidsandtenders.ca portal."""
+        if self.search_url:
+            try:
+                return self.fetch_search_items(limit=limit)
+            except (BidsAndTendersError, httpx.HTTPError) as exc:
+                logger.warning(
+                    "Bids & Tenders all-organizations search failed (%s); "
+                    "falling back to the bids.bidsandtenders.ca portal, which lists far fewer bids.",
+                    exc,
+                )
+        return self.fetch_portal_items(limit=limit)
+
+    def fetch_portal_items(self, limit: int = 50) -> list[FeedOpportunity]:
         items: list[FeedOpportunity] = []
         seen_urls: set[str] = set()
         page_size = self.page_size
@@ -684,6 +726,254 @@ class BidsAndTendersConnector:
             logger.warning("Bids & Tenders paging stopped at max_pages=%s.", self.max_pages)
 
         logger.info("Fetched %s Bids & Tenders items.", len(items))
+        return items
+
+    # ------------------------------------------------------------------ all-organizations search
+
+    def _search_page_url(self, page: int, page_size: int) -> str:
+        params = httpx.QueryParams(
+            {
+                "status": "Open",
+                "page": page,
+                "pageSize": page_size,
+                # Newest first, so a run with a small limit still picks up new bids.
+                "sort": "UtcPublishDate",
+                "dir": "DESC",
+            }
+        )
+        return f"{self.search_url}?{params}"
+
+    @staticmethod
+    def _column_key(label: str | None) -> str | None:
+        text = (label or "").strip().lower()
+        if not text:
+            return None
+        if "organi" in text or "buyer" in text or "owner" in text:
+            return "organization"
+        if "clos" in text:
+            return "closing"
+        if "publish" in text or "posted" in text or "issue" in text:
+            return "published"
+        if "status" in text:
+            return "status"
+        if "fee" in text:
+            return "fee"
+        if "type" in text:
+            return "bid_type"
+        if text in {"bid", "name", "title", "bid name", "bid opportunity"}:
+            return "name"
+        return None
+
+    @staticmethod
+    def _cell_datetime_text(cell: Tag) -> str | None:
+        """Prefer a machine-readable value (time[datetime] or an ISO attribute) over display text."""
+        for node in [cell, *cell.find_all(True)]:
+            for value in node.attrs.values():
+                if isinstance(value, str):
+                    match = ISO_DATETIME_RE.search(value)
+                    if match:
+                        return match.group(0)
+        match = ISO_DATETIME_RE.search(cell.get_text(" ", strip=True))
+        if match:
+            return match.group(0)
+        text = " ".join(cell.get_text(" ", strip=True).split())
+        return text or None
+
+    @staticmethod
+    def _row_for_link(link: Tag) -> Tag | None:
+        row = link.find_parent("tr") or link.find_parent(attrs={"role": "row"})
+        if row is not None:
+            return row
+        # Card layouts: climb while the container still holds only this one bid.
+        node = link
+        while node.parent is not None and node.parent.name not in {"body", "html", "[document]"}:
+            parent = node.parent
+            if len(parent.select('a[href*="/Tender/Detail/"]')) > 1:
+                break
+            node = parent
+        return node if node is not link else link.parent
+
+    @staticmethod
+    def _table_headers(row: Tag) -> list[str]:
+        table = row.find_parent("table")
+        if table is None:
+            container = row.find_parent(attrs={"role": re.compile("table|grid")})
+            if container is None:
+                return []
+            return [h.get_text(" ", strip=True) for h in container.find_all(attrs={"role": "columnheader"})]
+        header_row = None
+        thead = table.find("thead")
+        if thead is not None:
+            header_row = thead.find("tr")
+        if header_row is None:
+            first = table.find("tr")
+            if first is not None and first.find("th") is not None and first is not row:
+                header_row = first
+        if header_row is None:
+            return []
+        return [c.get_text(" ", strip=True) for c in header_row.find_all(["th", "td"], recursive=False)]
+
+    def _parse_search_html(self, html: str, page_url: str) -> tuple[list[dict[str, Any]], int | None]:
+        soup = BeautifulSoup(html, "html.parser")
+        page_text = soup.get_text(" ", strip=True)
+
+        total: int | None = None
+        for pattern in TOTAL_RESULTS_RES:
+            match = pattern.search(page_text)
+            if match:
+                total = int(match.group(1).replace(",", ""))
+                break
+
+        records: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for link in soup.select('a[href*="/Tender/Detail/"]'):
+            href = urljoin(page_url, str(link.get("href", "")).strip())
+            if not href or href in seen:
+                continue
+            seen.add(href)
+
+            record: dict[str, Any] = {"url": href, "name": link.get_text(" ", strip=True) or None}
+            row = self._row_for_link(link)
+            if row is None:
+                records.append(record)
+                continue
+
+            if row.name == "tr":
+                cells = row.find_all(["td", "th"], recursive=False)
+            else:
+                cells = row.find_all(attrs={"role": re.compile(r"^(grid)?cell$")}) or [
+                    child for child in row.children if isinstance(child, Tag)
+                ]
+            headers = self._table_headers(row)
+
+            dates: list[str] = []
+            for index, cell in enumerate(cells):
+                label = (
+                    cell.get("data-label")
+                    or cell.get("data-title")
+                    or cell.get("data-th")
+                    or (headers[index] if index < len(headers) else None)
+                )
+                key = self._column_key(label if isinstance(label, str) else None)
+                text = " ".join(cell.get_text(" ", strip=True).split())
+
+                inline = INLINE_LABEL_RE.match(text)
+                if key is None and inline:
+                    key = self._column_key(inline.group(1))
+                    text = inline.group(2).strip()
+
+                if key in {"closing", "published"}:
+                    record[key] = self._cell_datetime_text(cell) if not inline else text
+                elif key == "name":
+                    record.setdefault("name", text)
+                elif key and text:
+                    record[key] = text
+                elif ISO_DATETIME_RE.search(str(cell)):
+                    dates.append(self._cell_datetime_text(cell) or "")
+
+            # Unlabelled dates: the later one is the closing date.
+            parsed = sorted(
+                d for d in (self._parse_datetime(v) for v in dates if v) if d is not None
+            )
+            if parsed and "closing" not in record:
+                record["closing"] = parsed[-1]
+            if len(parsed) > 1 and "published" not in record:
+                record["published"] = parsed[0]
+
+            records.append(record)
+
+        return records, total
+
+    def _search_record_to_item(self, record: dict[str, Any]) -> FeedOpportunity:
+        reference_number, clean_title = self._split_bid_name(record.get("name"))
+        organization = self._normalize_whitespace(record.get("organization"))
+        bid_status = self._normalize_whitespace(record.get("status"))
+        fee = str(record.get("fee") or "").strip().lower()
+        url = str(record["url"])
+        return FeedOpportunity(
+            title=clean_title,
+            url=url,
+            summary=self._build_summary(
+                organization_name=organization,
+                bid_status=bid_status,
+                reference_number=reference_number,
+                has_fee=fee in {"yes", "true", "y"},
+            ),
+            date_published=self._parse_datetime(record.get("published")),
+            closing_date=self._parse_datetime(record.get("closing")),
+            source_record_id=self._extract_source_record_id({}, url),
+            organization=organization,
+            bid_status=bid_status,
+            reference_number=reference_number,
+            notice_type=self._normalize_whitespace(record.get("bid_type")),
+        )
+
+    def fetch_search_items(self, limit: int = 50) -> list[FeedOpportunity]:
+        """Read open bids from every buyer on the all-organizations search page."""
+        if not self.search_url:
+            raise BidsAndTendersError("No all-organizations search URL configured.")
+
+        page_size = 50 if limit > 25 else 25
+        items: list[FeedOpportunity] = []
+        seen_urls: set[str] = set()
+
+        for page in range(self.max_pages):
+            url = self._search_page_url(page, page_size)
+            logger.info("Fetching Bids & Tenders all-organizations search: page=%s", page)
+            response = self._send(
+                "GET", url, headers={**self._html_headers(), "Referer": "https://bidsandtenders.com/"}
+            )
+            self._check_html_response(response, "all-organizations search")
+            records, total = self._parse_search_html(response.text, str(response.url))
+
+            if not records:
+                if page == 0:
+                    # There are always open bids somewhere in Canada: an empty first
+                    # page means the layout changed or the page is not the bid list.
+                    raise BidsAndTendersError(
+                        f"No bid rows could be read from the all-organizations search "
+                        f"(the page reports total={total}). {_describe_response(response)}"
+                    )
+                break
+
+            new_on_page = 0
+            for record in records:
+                try:
+                    item = self._search_record_to_item(record)
+                except (ValidationError, ValueError) as exc:
+                    logger.warning("Skipping malformed Bids & Tenders search row %r: %s", record, exc)
+                    continue
+                if str(item.url) in seen_urls:
+                    continue
+                seen_urls.add(str(item.url))
+                items.append(item)
+                new_on_page += 1
+                if len(items) >= limit:
+                    break
+
+            if page == 0:
+                with_org = sum(1 for item in items if item.organization)
+                with_close = sum(1 for item in items if item.closing_date)
+                logger.info(
+                    "Bids & Tenders search page 0: rows=%s total=%s with_organization=%s with_closing=%s",
+                    len(records), total, with_org, with_close,
+                )
+                if records and not with_org and not with_close:
+                    logger.warning(
+                        "Bids & Tenders search rows were read without organization or closing date; "
+                        "the column layout may have changed. Run `python main.py diagnose-bidsandtenders`."
+                    )
+
+            if len(items) >= limit or new_on_page == 0:
+                break
+            # The site may cap the page size, so a short page only ends the listing
+            # when the total is unknown.
+            if total is not None and len(seen_urls) >= total:
+                break
+            if total is None and len(records) < page_size:
+                break
+
+        logger.info("Fetched %s Bids & Tenders items from the all-organizations search.", len(items))
         return items
 
     # ------------------------------------------------------------------ detail pages

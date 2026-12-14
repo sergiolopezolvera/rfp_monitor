@@ -83,6 +83,7 @@ class FakePortal:
 
 def _connector(portal: FakePortal, **kwargs) -> BidsAndTendersConnector:
     client = httpx.Client(transport=httpx.MockTransport(portal), follow_redirects=True)
+    kwargs.setdefault("search_url", None)  # these tests cover the portal search
     return BidsAndTendersConnector(
         client=client, request_delay=0, retry_backoff=0, **kwargs
     )
@@ -248,7 +249,8 @@ def test_detail_page_404_raises() -> None:
     ("value", "expected"),
     [
         ("/Date(1779458100000)/", datetime(2026, 5, 22, 13, 55)),
-        ("2026-05-22T23:55:00Z", datetime(2026, 5, 22, 23, 55)),
+        ("2026-05-22T23:55:00Z", datetime(2026, 5, 22, 18, 55)),
+        ("2036-05-30T02:30:00.0000000Z", datetime(2036, 5, 29, 21, 30)),
         ("2026-05-22T23:55:00.123", datetime(2026, 5, 22, 23, 55, 0, 123000)),
         ("Dec 31, 2026 2:00 PM MST", datetime(2026, 12, 31, 14, 0)),
         ("05/01/2026 02:00 PM", datetime(2026, 5, 1, 14, 0)),
