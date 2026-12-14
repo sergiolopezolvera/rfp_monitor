@@ -483,6 +483,8 @@ def ingest_bidsandtenders_feed(db: Session, limit: int = 50) -> list[tuple[str, 
     try:
         with BidsAndTendersConnector() as connector:
             items = connector.fetch_feed_items(limit=limit)
+            feed_method = connector.last_feed_method
+            fallback_reason = connector.last_fallback_reason
 
         results: list[tuple[str, bool]] = []
         changed_count = 0
@@ -527,7 +529,12 @@ def ingest_bidsandtenders_feed(db: Session, limit: int = 50) -> list[tuple[str, 
             db, run, status="success", action="ingest_feed", requested_value=limit,
             requested_unit="items", items_found=len(items), items_inserted=created_count,
             items_updated=changed_count,
-            extra={"existing": existing_count, "skipped_by_title": skipped_count},
+            extra={
+                "existing": existing_count,
+                "skipped_by_title": skipped_count,
+                "method": feed_method,
+                "fallback_reason": fallback_reason,
+            },
         )
         logger.info(
             "Bids & Tenders ingestion completed. total=%s new=%s existing=%s changed=%s skipped=%s",
