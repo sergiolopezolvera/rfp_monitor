@@ -65,3 +65,42 @@ def test_ingest_bidsandtenders_feed_refreshes_existing_rows_from_feed(monkeypatc
     assert refreshed.closing_date == date(2026, 5, 1)
     assert refreshed.source_record_id == "12345"
     assert refreshed.description_raw == feed_item.summary
+
+
+def test_ingest_moves_portal_record_to_buyer_url_instead_of_duplicating(monkeypatch) -> None:
+    db = _build_session()
+    source = Source(name="bidsandtenders", base_url="https://bids.bidsandtenders.ca")
+    db.add(source)
+    db.commit()
+
+    guid = "fefe84e7-2e23-413f-8899-d71df7fd8efd"
+    existing = Opportunity(
+        source_id=source.id,
+        url=f"https://bids.bidsandtenders.ca/Module/Tenders/en/Tender/Detail/{guid}",
+        title="Alpha Court – Courtyard Housing",
+        source_record_id=guid,
+        status="discovered",
+    )
+    db.add(existing)
+    db.commit()
+
+    buyer_url = f"https://serino.bidsandtenders.ca/Module/Tenders/en/Tender/Detail/{guid}"
+    feed_item = FeedOpportunity(
+        title="Alpha Court – Courtyard Housing",
+        url=buyer_url,
+        source_record_id=guid,
+        organization="Serino Architects",
+        closing_date=datetime(2027, 1, 14, 14, 0),
+    )
+    monkeypatch.setattr(
+        "app.services.scrape_service.BidsAndTendersConnector.fetch_feed_items",
+        lambda self, limit=50: [feed_item],
+    )
+
+    results = ingest_bidsandtenders_feed(db, limit=5)
+
+    assert results == [(buyer_url, False)]
+    assert db.query(Opportunity).count() == 1
+    refreshed = db.get(Opportunity, existing.id)
+    assert refreshed.url == buyer_url
+    assert refreshed.organization == "Serino Architects"
