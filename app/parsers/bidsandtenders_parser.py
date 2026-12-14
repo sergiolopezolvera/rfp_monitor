@@ -241,6 +241,14 @@ def _build_structured_raw_text(data: dict[str, Any]) -> str:
     return "\n\n".join(lines)
 
 
+def _short_field(value: Any, max_length: int) -> str | None:
+    """A label lookup that returns a paragraph grabbed the wrong block; drop it."""
+    cleaned = _normalize_whitespace(value)
+    if not cleaned or len(cleaned) > max_length:
+        return None
+    return cleaned
+
+
 def parse_bidsandtenders_notice(html: str) -> dict[str, Any]:
     soup = BeautifulSoup(html, "lxml")
     text = html_to_text(html)
@@ -313,9 +321,9 @@ def parse_bidsandtenders_notice(html: str) -> dict[str, Any]:
         "publication_date": _parse_date(publication_date_raw),
         "closing_date": _parse_date(closing_date_raw),
         "description_raw": description,
-        "organization": _normalize_whitespace(organization),
-        "reference_number": _normalize_whitespace(reference_number),
-        "bid_type": _normalize_whitespace(bid_type),
+        "organization": _short_field(organization, 200),
+        "reference_number": _short_field(reference_number, 120),
+        "bid_type": _short_field(bid_type, 100),
     }
 
     structured_text = _build_structured_raw_text(data)
