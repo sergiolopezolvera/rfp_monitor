@@ -193,6 +193,9 @@ class BidsAndTendersConnector:
         )
         self._last_request_at = 0.0
         self._warned_synthetic_urls = False
+        # Which listing the last fetch_feed_items used, and why it fell back.
+        self.last_feed_method: str | None = None
+        self.last_fallback_reason: str | None = None
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -666,15 +669,20 @@ class BidsAndTendersConnector:
 
     def fetch_feed_items(self, limit: int = 50) -> list[FeedOpportunity]:
         """Open bids from every buyer; falls back to the bids.bidsandtenders.ca portal."""
+        self.last_fallback_reason = None
         if self.search_url:
             try:
-                return self.fetch_search_items(limit=limit)
+                items = self.fetch_search_items(limit=limit)
+                self.last_feed_method = "search"
+                return items
             except (BidsAndTendersError, httpx.HTTPError) as exc:
+                self.last_fallback_reason = f"{type(exc).__name__}: {exc}"[:600]
                 logger.warning(
                     "Bids & Tenders all-organizations search failed (%s); "
                     "falling back to the bids.bidsandtenders.ca portal, which lists far fewer bids.",
                     exc,
                 )
+        self.last_feed_method = "portal"
         return self.fetch_portal_items(limit=limit)
 
     def fetch_portal_items(self, limit: int = 50) -> list[FeedOpportunity]:

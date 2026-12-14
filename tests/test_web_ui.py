@@ -116,3 +116,44 @@ def test_status_and_source_labels() -> None:
     assert labels.status_label("detail_blocked") == "Blocked by site"
     assert labels.source_label("chiefs_of_ontario") == "Chiefs of Ontario"
     assert labels.source_label("some_new_source") == "Some New Source"
+
+
+def test_sources_page_warns_when_portal_fallback_was_used(client) -> None:
+    from app.web.dependencies import get_db as _get_db
+
+    db = next(app.dependency_overrides[_get_db]())
+    source = db.query(Source).first()
+    db.add(ScrapeRun(
+        source_id=source.id, status="success", items_found=2, items_inserted=0,
+        log_summary='{"action": "ingest_feed", "method": "portal", "fallback_reason": "BidsAndTendersError: blocked"}',
+    ))
+    db.commit()
+
+    html = client.get("/sources").text
+    assert "limited bids.bidsandtenders.ca list" in html
+    assert "BidsAndTendersError: blocked" in html
+
+
+def test_diagnose_endpoint_reports_without_network(client, monkeypatch) -> None:
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "opportunities.bidsandtenders.com":
+            return httpx.Response(
+                200,
+                html='<p>3 bids found</p><table><tr><td>'
+                '<a href="https://a.bidsandtenders.ca/Module/Tenders/en/Tender/Detail/1">X-1 - One</a>'
+                "</td></tr></table>",
+            )
+        return httpx.Response(404, html="<html>nope</html>")
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "app.sources.bidsandtenders.httpx.Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    data = client.get("/sources/bidsandtenders/diagnose").json()
+    assert data["search"]["rows"] == 1
+    assert data["search"]["total"] == 3
+    assert "error" in data["portal"]
+    assert data["database"]["selectable_for_read_details"] == 1

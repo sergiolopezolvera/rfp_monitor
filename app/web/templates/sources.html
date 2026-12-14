@@ -19,6 +19,12 @@
         {{ run.items_updated }} read{% if run.items_failed %} · {{ run.items_failed }} failed{% endif %}
       {% endif %}
     </div>
+    {% if step == "find" and run.extra and run.extra.get("method") == "portal" %}
+      <div class="error-text">
+        Used the limited bids.bidsandtenders.ca list instead of the all-organizations search.
+        {% if run.extra.get("fallback_reason") %}Reason: {{ run.extra.get("fallback_reason") }}{% endif %}
+      </div>
+    {% endif %}
   {% endif %}
 {% endmacro %}
 
