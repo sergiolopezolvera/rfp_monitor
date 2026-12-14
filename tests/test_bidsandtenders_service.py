@@ -104,3 +104,52 @@ def test_ingest_moves_portal_record_to_buyer_url_instead_of_duplicating(monkeypa
     refreshed = db.get(Opportunity, existing.id)
     assert refreshed.url == buyer_url
     assert refreshed.organization == "Serino Architects"
+
+
+def test_update_clips_values_to_column_length() -> None:
+    from app.repositories.opportunities import update_opportunity
+
+    db = _build_session()
+    source = Source(name="bidsandtenders")
+    db.add(source)
+    db.commit()
+    opp = Opportunity(source_id=source.id, url="https://x/1", status="discovered")
+    db.add(opp)
+    db.commit()
+
+    update_opportunity(db, opp, organization="O" * 600, notice_type="T" * 300)
+
+    assert len(opp.organization) == 255
+    assert len(opp.notice_type) == 100
+
+
+def test_detail_fetch_keeps_going_after_one_bad_posting(monkeypatch) -> None:
+    from app.services import scrape_service
+
+    db = _build_session()
+    source = Source(name="bidsandtenders")
+    db.add(source)
+    db.commit()
+    bad = Opportunity(source_id=source.id, url="https://x/bad", status="discovered")
+    good = Opportunity(source_id=source.id, url="https://x/good", status="discovered")
+    db.add_all([bad, good])
+    db.commit()
+
+    monkeypatch.setattr(
+        "app.services.scrape_service.BidsAndTendersConnector.fetch_notice_html",
+        lambda self, url: url,
+    )
+
+    def fake_parse(html: str) -> dict:
+        if html.endswith("bad"):
+            raise ValueError("broken page")
+        return {"raw_text": "text", "title": "Good one", "description_raw": "Scope"}
+
+    monkeypatch.setattr(scrape_service, "parse_bidsandtenders_notice", fake_parse)
+    monkeypatch.setattr(scrape_service, "write_text_file", lambda path, text: None)
+
+    results = scrape_service.fetch_bidsandtenders_details(db, limit=10)
+
+    assert sorted(status for _, status in results) == ["error", "updated"]
+    assert db.get(Opportunity, bad.id).status == "detail_error"
+    assert db.get(Opportunity, good.id).status == "detail_fetched"

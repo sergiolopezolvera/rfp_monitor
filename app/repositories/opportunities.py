@@ -3,8 +3,27 @@ from datetime import datetime
 from sqlalchemy import case, or_, select
 from sqlalchemy.orm import Session
 
+from app.logger import logger
 from app.models import Opportunity
 from app.utils.time import utcnow
+
+
+def _fit_to_columns(fields: dict) -> dict:
+    """Clip strings to their column length so one long value cannot fail the write.
+
+    Postgres rejects them (StringDataRightTruncation) where SQLite silently accepts
+    them, which is why this only showed up in production.
+    """
+    columns = Opportunity.__table__.columns
+    fitted = {}
+    for key, value in fields.items():
+        column = columns.get(key)
+        length = getattr(getattr(column, "type", None), "length", None)
+        if isinstance(value, str) and length and len(value) > length:
+            logger.warning("Clipping opportunity.%s from %s to %s characters.", key, len(value), length)
+            value = value[: length - 1].rstrip() + "…"
+        fitted[key] = value
+    return fitted
 
 
 def get_opportunity_by_source_and_url(
@@ -61,20 +80,24 @@ def create_opportunity(
 ) -> Opportunity:
     opportunity = Opportunity(
         source_id=source_id,
-        source_record_id=source_record_id,
-        url=url,
-        title=title,
-        description_raw=description_raw,
-        organization=organization,
-        location=location,
-        publication_date=publication_date,
-        closing_date=closing_date,
-        notice_type=notice_type,
-        category=category,
-        raw_html_path=raw_html_path,
-        raw_text_path=raw_text_path,
-        hash_content=hash_content,
-        status=status,
+        **_fit_to_columns(
+            {
+                "source_record_id": source_record_id,
+                "url": url,
+                "title": title,
+                "description_raw": description_raw,
+                "organization": organization,
+                "location": location,
+                "publication_date": publication_date,
+                "closing_date": closing_date,
+                "notice_type": notice_type,
+                "category": category,
+                "raw_html_path": raw_html_path,
+                "raw_text_path": raw_text_path,
+                "hash_content": hash_content,
+                "status": status,
+            }
+        ),
     )
     db.add(opportunity)
     db.commit()
@@ -112,7 +135,7 @@ def update_opportunity(
     **fields,
 ) -> Opportunity:
     """Update an opportunity with provided fields."""
-    for key, value in fields.items():
+    for key, value in _fit_to_columns(fields).items():
         setattr(opportunity, key, value)
 
     opportunity.updated_at = utcnow()

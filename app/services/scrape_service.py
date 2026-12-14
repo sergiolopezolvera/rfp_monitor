@@ -83,6 +83,17 @@ def _bidsandtenders_detail_text(item) -> str | None:
     return "\n\n".join(parts) if parts else None
 
 
+def _mark_detail_status(db: Session, opportunity_id: int, status: str) -> None:
+    """Record a failed detail fetch without letting a second error stop the run."""
+    try:
+        opp = db.get(Opportunity, opportunity_id)
+        if opp is not None:
+            update_opportunity(db, opp, status=status)
+    except Exception:
+        db.rollback()
+        logger.exception("Could not mark opportunity %s as %s", opportunity_id, status)
+
+
 def _find_bidsandtenders_by_record_id(db: Session, source_id: int, record_id: str | None):
     if not record_id:
         return None
@@ -550,6 +561,7 @@ def fetch_bidsandtenders_details(db: Session, limit: int = 10) -> list[tuple[int
 
         with BidsAndTendersConnector() as connector:
             for opp in opportunities:
+                opp_id, opp_url = opp.id, opp.url
                 try:
                     html = connector.fetch_notice_html(opp.url)
                     parsed = parse_bidsandtenders_notice(html)
@@ -576,25 +588,27 @@ def fetch_bidsandtenders_details(db: Session, limit: int = 10) -> list[tuple[int
                         hash_content=sha256_text(html),
                         status="detail_fetched",
                     )
-                    results.append((opp.id, "updated"))
+                    results.append((opp_id, "updated"))
 
                 except BidsAndTendersBlockedError as exc:
-                    logger.warning("Bids & Tenders blocked detail for opportunity %s: %s", opp.id, exc)
                     db.rollback()
-                    update_opportunity(db, opp, status="detail_blocked")
-                    results.append((opp.id, "blocked"))
+                    logger.warning("Bids & Tenders blocked detail for opportunity %s: %s", opp_id, exc)
+                    _mark_detail_status(db, opp_id, "detail_blocked")
+                    results.append((opp_id, "blocked"))
 
                 except Exception as exc:
+                    # Roll back first: after a failed write the session refuses any
+                    # other query (PendingRollbackError), which used to abort the run.
+                    db.rollback()
                     logger.warning(
                         "Failed to fetch/process Bids & Tenders detail for opportunity %s (%s): %s: %s",
-                        opp.id,
-                        opp.url,
+                        opp_id,
+                        opp_url,
                         type(exc).__name__,
                         exc,
                     )
-                    db.rollback()
-                    update_opportunity(db, opp, status="detail_error")
-                    results.append((opp.id, "error"))
+                    _mark_detail_status(db, opp_id, "detail_error")
+                    results.append((opp_id, "error"))
 
         updated = sum(1 for _, status in results if status == "updated")
         blocked = sum(1 for _, status in results if status == "blocked")
