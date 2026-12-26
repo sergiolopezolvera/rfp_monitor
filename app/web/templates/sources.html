@@ -66,6 +66,7 @@
     <form method="post" action="/jobs/analyze-all">
       <button type="submit" {% if not total_pending_analysis %}disabled{% endif %}>Analyze everything waiting ({{ total_pending_analysis }})</button>
     </form>
+    {% set total_to_recheck = to_recheck.values()|sum %}
     {% if total_to_recheck %}
       <p>The fit rules changed. {{ total_to_recheck }} open postings were analyzed with the old rules; checking them again uses OpenAI credits.</p>
       <form method="post" action="/jobs/recheck-open">
@@ -95,6 +96,12 @@
           {% endfor %}
         </div>
       </header>
+      {% if to_recheck.get(source.id) and "recheck" not in busy_actions %}
+        <form method="post" action="/sources/{{ source.name }}/actions/recheck">
+          <input type="hidden" name="limit" value="{{ to_recheck[source.id] }}" />
+          <button type="submit" class="secondary">Re-check open postings from {{ label }} ({{ to_recheck[source.id] }})</button>
+        </form>
+      {% endif %}
 
       {% if config %}
         <div class="steps">

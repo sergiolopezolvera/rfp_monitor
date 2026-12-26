@@ -146,3 +146,16 @@ def test_missing_chiefs_of_ontario_dates_are_filled_in(sessions) -> None:
 def test_prompt_puts_the_construction_rule_first() -> None:
     message = analysis_service._build_system_message()
     assert message.index("0. Identify the Main Deliverable") < message.index("1. Check for Direct Core Service Match")
+
+
+def test_recheck_button_for_a_single_source(client, sessions) -> None:
+    with sessions() as db:
+        _add(db, 1)
+        _add(db, 2, source_id=2)
+        db.commit()
+    assert "Re-check open postings from MERX (1)" in client.get("/sources").text
+
+    client.post("/sources/merx/actions/recheck", data={"limit": 1})
+
+    with sessions() as db:
+        assert [(j.source_id, j.action, j.requested_value) for j in db.query(Job)] == [(1, "recheck", 1)]
