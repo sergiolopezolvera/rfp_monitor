@@ -163,10 +163,12 @@ def test_recheck_button_for_a_single_source(client, sessions) -> None:
 
 def test_only_physical_works_mismatches_of_the_previous_rules_are_rechecked(sessions) -> None:
     with sessions() as db:
-        _add(db, 1, version=analysis_service.PREVIOUS_VERSION, fit=False)
-        _add(db, 2, version=analysis_service.PREVIOUS_VERSION, fit=False)
-        _add(db, 3, version=analysis_service.PREVIOUS_VERSION)
+        _add(db, 1, version=analysis_service.PREVIOUS_VERSION, fit=False, title="Green Infrastructure Strategy")
+        _add(db, 2, version=analysis_service.PREVIOUS_VERSION, fit=False, title="Software Strategy")
+        _add(db, 3, version=analysis_service.PREVIOUS_VERSION, title="Housing Study")
+        _add(db, 4, version=analysis_service.PREVIOUS_VERSION, fit=False, title="Snow removal")
         db.flush()
+        db.query(LLMAnalysis).filter_by(opportunity_id=4).one().reasoning = "Mismatch under Guideline #0A: works"
         db.query(LLMAnalysis).filter_by(opportunity_id=1).one().reasoning = "Mismatch under Guideline #0A: works"
         db.query(LLMAnalysis).filter_by(opportunity_id=2).one().reasoning = "Mismatch under Guideline #3"
         db.commit()
