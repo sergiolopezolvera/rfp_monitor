@@ -1,4 +1,5 @@
 import json
+from time import sleep
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -371,6 +372,11 @@ def ingest_merx_feed(db: Session, limit: int = 50) -> list[tuple[str, bool]]:
         raise
 
 
+# MERX refuses requests for a while after roughly 80 notices in a minute, so notices are
+# read slowly, newest first, and older finds (mostly closed by now) are left out.
+MERX_DETAIL_MAX_AGE_DAYS = 45
+
+
 def _is_merx_interceptor(html: str) -> bool:
     """Return True when MERX serves a login/interception page instead of notice content."""
     markers = [
@@ -383,26 +389,44 @@ def _is_merx_interceptor(html: str) -> bool:
     return any(marker in html for marker in markers)
 
 
-def fetch_merx_details(db: Session, limit: int = 10) -> list[tuple[int, str]]:
+def fetch_merx_details(
+    db: Session,
+    limit: int = 10,
+    *,
+    min_interval_seconds: float = 5.0,
+    rate_limit_wait_seconds: float = 60.0,
+    max_age_days: int | None = MERX_DETAIL_MAX_AGE_DAYS,
+) -> list[tuple[int, str]]:
+    """Read MERX notices at a slow pace and stop as soon as MERX keeps refusing.
+
+    After a first refusal the run waits once and tries the next notice, because a single
+    notice can be refused on its own. Two refusals in a row mean the site wants us to
+    slow down: the run ends and the notices not reached keep waiting for the next one.
+    """
     source = get_source_by_name(db, "merx")
     if source is None:
         raise ValueError("Source 'merx' is not registered in the database.")
     run = _start_run(db, source_id=source.id)
 
     try:
-        connector = MerxConnector()
+        connector = MerxConnector(min_interval_seconds=min_interval_seconds)
         opportunities = list_opportunities_for_detail_fetch(
             db,
             source_id=source.id,
             limit=limit,
             include_statuses=("discovered", "detail_error"),
+            newest_first=True,
+            max_age_days=max_age_days,
         )
 
         results: list[tuple[int, str]] = []
+        refused_in_a_row = 0
+        stopped_early = False
 
         for opp in opportunities:
             try:
                 html = connector.fetch_notice_html(opp.url)
+                refused_in_a_row = 0
 
                 if _is_merx_interceptor(html):
                     logger.warning(
@@ -444,6 +468,20 @@ def fetch_merx_details(db: Session, limit: int = 10) -> list[tuple[int, str]]:
                 )
                 results.append((opp.id, "updated"))
 
+            except MerxConnector.RateLimited as exc:
+                refused_in_a_row += 1
+                logger.warning("MERX refused opportunity %s: %s", opp.id, exc)
+                update_opportunity(db, opp, status="detail_error")
+                results.append((opp.id, "error"))
+                if refused_in_a_row >= 2:
+                    stopped_early = True
+                    logger.warning(
+                        "Stopping MERX detail fetch after %s of %s notices: the site keeps refusing requests.",
+                        len(results),
+                        len(opportunities),
+                    )
+                    break
+                sleep(rate_limit_wait_seconds)
             except Exception as exc:
                 logger.warning(
                     "Failed to fetch/process MERX detail for opportunity %s: %s",
@@ -459,7 +497,13 @@ def fetch_merx_details(db: Session, limit: int = 10) -> list[tuple[int, str]]:
         _finish_run(
             db, run, status="success", action="fetch_details", requested_value=limit,
             requested_unit="items", items_found=len(opportunities), items_updated=updated,
-            items_failed=blocked + errors, extra={"blocked": blocked, "errors": errors}
+            items_failed=blocked + errors,
+            extra={
+                "blocked": blocked,
+                "errors": errors,
+                "stopped_early": stopped_early,
+                "not_reached": len(opportunities) - len(results),
+            },
         )
         logger.info("MERX detail fetch completed for %s opportunities.", len(results))
         return results

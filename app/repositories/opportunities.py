@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import case, or_, select
 from sqlalchemy.orm import Session
@@ -153,8 +153,14 @@ def list_opportunities_for_detail_fetch(
     include_statuses: tuple[str, ...] = ("discovered", "detail_error", "detail_blocked"),
     retry_error_after_minutes: int = 60,
     retry_blocked_after_minutes: int = 360,
+    newest_first: bool = False,
+    max_age_days: int | None = None,
 ) -> list[Opportunity]:
-    """Return opportunities that need or may benefit from detail-page processing."""
+    """Return opportunities that need or may benefit from detail-page processing.
+
+    ``newest_first`` reads the latest finds before older ones, and ``max_age_days``
+    leaves out postings found longer ago than that (most have closed by then).
+    """
     now = utcnow()
     retry_error_before = now.timestamp() - (retry_error_after_minutes * 60)
     retry_blocked_before = now.timestamp() - (retry_blocked_after_minutes * 60)
@@ -180,12 +186,18 @@ def list_opportunities_for_detail_fetch(
     if not eligibility_filters:
         return []
 
+    if newest_first:
+        recency = (Opportunity.created_at.desc(), Opportunity.id.desc())
+    else:
+        recency = (Opportunity.updated_at.asc(), Opportunity.created_at.asc())
+
+    filters = [Opportunity.source_id == source_id, or_(*eligibility_filters)]
+    if max_age_days is not None:
+        filters.append(Opportunity.created_at >= now - timedelta(days=max_age_days))
+
     stmt = (
         select(Opportunity)
-        .where(
-            Opportunity.source_id == source_id,
-            or_(*eligibility_filters),
-        )
+        .where(*filters)
         .order_by(
             case(
                 (Opportunity.status == "discovered", 0),
@@ -193,8 +205,7 @@ def list_opportunities_for_detail_fetch(
                 (Opportunity.status == "detail_blocked", 2),
                 else_=3,
             ),
-            Opportunity.updated_at.asc(),
-            Opportunity.created_at.asc(),
+            *recency,
         )
         .limit(limit)
     )

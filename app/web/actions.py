@@ -117,7 +117,18 @@ def run_source_action(
         raise ValueError(f"Unsupported action: {action}")
 
     result = runner(db, value)
-    return summarize_action_result(source_name, action, result, value=value), "success"
+    level = "error" if mostly_failed(action, result) else "success"
+    return summarize_action_result(source_name, action, result, value=value), level
+
+
+def mostly_failed(action: str, result: Any) -> bool:
+    """True when at least half of the postings in a run could not be processed."""
+    if action == "analyze" and isinstance(result, AnalysisRunResult):
+        return result.errors > 0 and result.errors >= result.created
+    if action == "fetch_details":
+        updated = sum(1 for _, status in result if status == "updated")
+        return len(result) > 0 and len(result) - updated >= updated
+    return False
 
 
 def summarize_action_result(source_name: str, action: str, result: Any, *, value: int) -> str:

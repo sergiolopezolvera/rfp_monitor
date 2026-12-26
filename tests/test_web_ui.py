@@ -116,3 +116,41 @@ def test_status_and_source_labels() -> None:
     assert labels.status_label("detail_blocked") == "Blocked by site"
     assert labels.source_label("chiefs_of_ontario") == "Chiefs of Ontario"
     assert labels.source_label("some_new_source") == "Some New Source"
+
+
+def test_mostly_failed_runs_are_reported_as_errors() -> None:
+    from app.services.analysis_service import AnalysisRunResult
+    from app.web.actions import mostly_failed
+
+    assert mostly_failed("analyze", AnalysisRunResult(processed=200, created=0, errors=200))
+    assert not mostly_failed("analyze", AnalysisRunResult(processed=200, created=198, errors=2))
+    assert not mostly_failed("analyze", AnalysisRunResult())
+    assert mostly_failed("fetch_details", [(1, "updated"), (2, "error"), (3, "blocked")])
+    assert not mostly_failed("fetch_details", [(1, "updated"), (2, "updated"), (3, "error")])
+    assert not mostly_failed("fetch_details", [])
+
+
+def test_sources_page_flags_a_merx_run_that_stopped_early(client) -> None:
+    session = next(app.dependency_overrides[get_db]())
+    merx = Source(name="merx", base_url="https://www.merx.com")
+    session.add(merx)
+    session.flush()
+    old = date.today() - timedelta(days=200)
+    session.add_all([
+        Opportunity(source_id=merx.id, url="https://m/1", status="detail_error"),
+        Opportunity(source_id=merx.id, url="https://m/2", status="detail_error", created_at=old),
+        Opportunity(source_id=merx.id, url="https://m/3", status="detail_blocked"),
+        ScrapeRun(
+            source_id=merx.id, status="success", items_found=20, items_updated=4, items_failed=6,
+            log_summary='{"action": "fetch_details", "stopped_early": true}',
+        ),
+    ])
+    session.commit()
+
+    html = client.get("/sources").text
+    merx_panel = html.split("www.merx.com ↗")[1]
+
+    assert "Mostly failed" in merx_panel
+    assert "stopped early" in merx_panel
+    # Only the recent failure waits: old notices and those behind a login do not.
+    assert "1 waiting" in merx_panel

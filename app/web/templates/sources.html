@@ -10,7 +10,11 @@
     <span class="subtle">{{ run.run_at|time_ago }}</span>
     {% if run.error %}<div class="error-text">{{ run.error }}</div>{% endif %}
   {% else %}
-    <span class="badge success">OK</span>
+    {% if step == "read" and run.mostly_failed %}
+      <span class="badge danger">Mostly failed</span>
+    {% else %}
+      <span class="badge success">OK</span>
+    {% endif %}
     <span class="subtle" title="{{ run.run_at|datetime_local }} UTC">{{ run.run_at|time_ago }}</span>
     <div class="subtle">
       {% if step == "find" %}
@@ -19,6 +23,7 @@
         {{ run.items_updated }} read{% if run.items_failed %} · {{ run.items_failed }} failed{% endif %}
       {% endif %}
     </div>
+    {% if run.stopped_early %}<div class="error-text">The site refused more requests, so the run stopped early. Wait at least an hour before trying again.</div>{% endif %}
   {% endif %}
 {% endmacro %}
 

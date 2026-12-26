@@ -4,13 +4,30 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.models import LLMAnalysis, Opportunity, ScrapeRun, Source
+from app.services.scrape_service import MERX_DETAIL_MAX_AGE_DAYS
+from app.utils.time import utcnow
 
 PAGE_SIZE = 25
 PENDING_DETAIL_STATUSES = {"discovered", "detail_error", "detail_blocked"}
+
+
+def _pending_details_condition():
+    """Postings that "Read details" would still pick up (needs Source joined).
+
+    MERX leaves out notices that need a login and those found too long ago.
+    """
+    merx_cutoff = utcnow() - timedelta(days=MERX_DETAIL_MAX_AGE_DAYS)
+    return and_(
+        Opportunity.status.in_(PENDING_DETAIL_STATUSES),
+        or_(
+            Source.name != "merx",
+            and_(Opportunity.status != "detail_blocked", Opportunity.created_at >= merx_cutoff),
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -59,6 +76,15 @@ class SourceRunSummary:
     @property
     def failed(self) -> bool:
         return self.status == "error"
+
+    @property
+    def mostly_failed(self) -> bool:
+        """The run finished, but at least half of its postings could not be read."""
+        return not self.failed and self.items_failed > 0 and self.items_failed >= self.items_updated
+
+    @property
+    def stopped_early(self) -> bool:
+        return bool((self.extra or {}).get("stopped_early"))
 
 
 @dataclass(frozen=True)
@@ -147,7 +173,9 @@ def get_dashboard_stats(db: Session) -> DashboardStats:
     not_fit_count = _count_latest(latest_analysis.is_fit.is_(False))
 
     pending_details = db.scalar(
-        select(func.count(Opportunity.id)).where(Opportunity.status.in_(PENDING_DETAIL_STATUSES))
+        select(func.count(Opportunity.id))
+        .join(Source, Source.id == Opportunity.source_id)
+        .where(_pending_details_condition())
     ) or 0
     pending_analysis = db.scalar(
         select(func.count(Opportunity.id))
@@ -212,11 +240,17 @@ def list_sources_with_counts(db: Session) -> list[SourceListRow]:
     ).all()
 
     status_counts_by_source: dict[int, list[tuple[str, int]]] = {}
-    pending_details_by_source: dict[int, int] = {}
     for source_id, status, count in status_rows:
         status_counts_by_source.setdefault(source_id, []).append((status, count))
-        if status in PENDING_DETAIL_STATUSES:
-            pending_details_by_source[source_id] = pending_details_by_source.get(source_id, 0) + count
+
+    pending_details_by_source = dict(
+        db.execute(
+            select(Opportunity.source_id, func.count(Opportunity.id))
+            .join(Source, Source.id == Opportunity.source_id)
+            .where(_pending_details_condition())
+            .group_by(Opportunity.source_id)
+        ).all()
+    )
 
     # Same rule as the analysis service: postings that were read but never analyzed.
     pending_analysis_by_source = dict(

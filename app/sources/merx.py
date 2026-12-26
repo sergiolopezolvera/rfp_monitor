@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from urllib.parse import urljoin
+from time import monotonic, sleep
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup, Tag
@@ -20,13 +21,27 @@ MERX_OPEN_SOLICITATIONS_URL = (
     "&solSearchStatus=openSolicitationsTab"
     "&category=10043,10050,10038,10052,10051,10040,10036,10047"
 )
+# Notices appear under two path formats: the aggregated ones and the ones buyers post
+# on MERX directly (/solicitations/open-bids/<title>/<id>, sometimes with a buyer prefix).
+MERX_NOTICE_PATH_MARKERS = ("/public/", "/solicitations/open-bids/")
+MERX_RATE_LIMIT_STATUSES = {403, 429}
 
 
 class MerxConnector:
     source_name = "merx"
 
-    def __init__(self, base_url: str = MERX_BASE_URL) -> None:
+    class RateLimited(Exception):
+        """MERX refused the request because too many came in a short time."""
+
+        def __init__(self, *, url: str, status_code: int) -> None:
+            self.url = url
+            self.status_code = status_code
+            super().__init__(f"MERX refused the request with status {status_code} for {url}")
+
+    def __init__(self, base_url: str = MERX_BASE_URL, *, min_interval_seconds: float = 5.0) -> None:
         self.base_url = base_url
+        self.min_interval_seconds = min_interval_seconds
+        self._last_notice_request_at: float | None = None
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -137,6 +152,13 @@ class MerxConnector:
 
         return None
 
+    @staticmethod
+    def _is_notice_href(href: str) -> bool:
+        parts = urlsplit(href)
+        if parse_qs(parts.query).get("origin") != ["0"]:
+            return False
+        return any(marker in parts.path for marker in MERX_NOTICE_PATH_MARKERS)
+
     def _extract_feed_items(self, html: str) -> list[FeedOpportunity]:
         soup = BeautifulSoup(html, "lxml")
         items: list[FeedOpportunity] = []
@@ -145,11 +167,8 @@ class MerxConnector:
         for anchor in soup.find_all("a", href=True):
             href = anchor["href"].strip()
 
-            # Expected pattern from the old Make flow:
-            # /public/supplier/solicitations/notice/<id>?origin=0
-            if "/public/" not in href:
-                continue
-            if "?origin=0" not in href:
+            # Every notice in the results links with origin=0; menus and filters do not.
+            if not self._is_notice_href(href):
                 continue
 
             absolute_url = urljoin(self.base_url, href)
@@ -216,14 +235,28 @@ class MerxConnector:
         logger.info("Fetched %s MERX items.", len(items))
         return items
 
+    def _wait_before_notice_request(self) -> None:
+        if self._last_notice_request_at is None:
+            return
+        elapsed = monotonic() - self._last_notice_request_at
+        if elapsed < self.min_interval_seconds:
+            sleep(self.min_interval_seconds - elapsed)
+
     def fetch_notice_html(self, url: str) -> str:
+        self._wait_before_notice_request()
         logger.info("Fetching MERX notice HTML: %s", url)
 
-        response = httpx.get(
-            url,
-            headers=self._headers(),
-            follow_redirects=True,
-            timeout=30.0,
-        )
+        try:
+            response = httpx.get(
+                url,
+                headers=self._headers(),
+                follow_redirects=True,
+                timeout=30.0,
+            )
+        finally:
+            self._last_notice_request_at = monotonic()
+
+        if response.status_code in MERX_RATE_LIMIT_STATUSES:
+            raise self.RateLimited(url=url, status_code=response.status_code)
         response.raise_for_status()
         return response.text

@@ -66,6 +66,14 @@ the search rows come back without organization or closing date). A "blocked" err
 the site answered a bot challenge; that happens more often from cloud servers than from a
 home connection.
 
+## MERX limits
+
+MERX starts refusing requests (403) after roughly 80 notices in a minute. "Read details"
+therefore waits 5 seconds between notices, reads the newest first, skips finds older than
+45 days, and stops after two refusals in a row. If the Sources page says the run stopped
+early, wait at least an hour before trying again. Notices marked "Blocked by site" need a
+MERX account.
+
 ## Tests and lint
 
 ```bash

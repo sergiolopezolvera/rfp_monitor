@@ -1,3 +1,6 @@
+import httpx
+import pytest
+
 from app.sources.merx import MerxConnector
 
 
@@ -65,3 +68,49 @@ def test_extract_feed_items_deduplicates_urls() -> None:
     items = connector._extract_feed_items(html)
 
     assert len(items) == 1
+
+def test_extract_feed_items_reads_notices_posted_directly_on_merx() -> None:
+    html = """
+    <table>
+      <tr><td><a href="/public/supplier/interception/view-notice/444274200829?origin=0">Conflict Resolution Services</a></td></tr>
+      <tr><td><a href="/solicitations/open-bids/Lytton-First-Nation-Electoral-Officer/0000340632?origin=0">Lytton First Nation - Electoral Officer</a></td></tr>
+      <tr><td><a href="/cityofottawa/solicitations/open-bids/Combustion-Systems/0000340616?origin=0">Combustion Enhancement Systems</a></td></tr>
+    </table>
+    <a href="/public/solicitations/open?category=10043">Clear category filter</a>
+    <a href="/public/solicitations/open">Canadian Tenders</a>
+    """
+
+    titles = [item.title for item in MerxConnector()._extract_feed_items(html)]
+
+    assert titles == [
+        "Conflict Resolution Services",
+        "Lytton First Nation - Electoral Officer",
+        "Combustion Enhancement Systems",
+    ]
+
+
+@pytest.mark.parametrize("status_code", [403, 429])
+def test_fetch_notice_html_reports_refusals(monkeypatch, status_code) -> None:
+    monkeypatch.setattr(
+        "app.sources.merx.httpx.get",
+        lambda url, **_: httpx.Response(status_code, request=httpx.Request("GET", url)),
+    )
+
+    with pytest.raises(MerxConnector.RateLimited):
+        MerxConnector().fetch_notice_html("https://www.merx.com/x")
+
+
+def test_fetch_notice_html_waits_between_notices(monkeypatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("app.sources.merx.sleep", waits.append)
+    monkeypatch.setattr(
+        "app.sources.merx.httpx.get",
+        lambda url, **_: httpx.Response(200, text="ok", request=httpx.Request("GET", url)),
+    )
+    connector = MerxConnector(min_interval_seconds=5.0)
+
+    connector.fetch_notice_html("https://www.merx.com/1")
+    connector.fetch_notice_html("https://www.merx.com/2")
+
+    assert len(waits) == 1
+    assert 4.0 < waits[0] <= 5.0
