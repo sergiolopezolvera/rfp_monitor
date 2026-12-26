@@ -8,6 +8,8 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, aliased, selectinload
 
 from app.models import LLMAnalysis, Opportunity, ScrapeRun, Source
+from app.repositories.opportunities import still_open_condition
+from app.services.analysis_service import outdated_open_postings
 from app.services.scrape_service import MERX_DETAIL_MAX_AGE_DAYS
 from app.utils.time import utcnow
 
@@ -169,7 +171,7 @@ def get_dashboard_stats(db: Session) -> DashboardStats:
             .where(*conditions)
         ) or 0
 
-    open_fit_count = _count_latest(latest_analysis.is_fit.is_(True), Opportunity.closing_date >= today)
+    open_fit_count = _count_latest(latest_analysis.is_fit.is_(True), still_open_condition())
     not_fit_count = _count_latest(latest_analysis.is_fit.is_(False))
 
     pending_details = db.scalar(
@@ -210,6 +212,12 @@ def get_dashboard_stats(db: Session) -> DashboardStats:
         pending_details=pending_details,
         pending_analysis=pending_analysis,
     )
+
+
+def count_postings_to_recheck(db: Session) -> dict[int, int]:
+    """Open postings per source whose latest analysis used older rules."""
+    postings = outdated_open_postings().order_by(None).subquery()
+    return dict(db.execute(select(postings.c.source_id, func.count()).group_by(postings.c.source_id)).all())
 
 
 def list_sources_with_counts(db: Session) -> list[SourceListRow]:
@@ -349,6 +357,7 @@ def list_opportunities_page(
     created_from: date | None = None,
     created_to: date | None = None,
     closing_after: date | None = None,
+    open_only: bool = False,
 ) -> OpportunityPage:
     latest_analysis_sq, latest_analysis = _latest_analysis_join()
     base_stmt = (
@@ -368,6 +377,8 @@ def list_opportunities_page(
         base_stmt = base_stmt.where(Opportunity.created_at < datetime.combine(created_to + timedelta(days=1), datetime.min.time()))
     if closing_after:
         base_stmt = base_stmt.where(Opportunity.closing_date >= closing_after)
+    if open_only:
+        base_stmt = base_stmt.where(still_open_condition())
 
     if fit_result == "fit":
         base_stmt = base_stmt.where(latest_analysis.is_fit.is_(True))

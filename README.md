@@ -54,6 +54,10 @@ in the web app run them. Several sources run at once, but a source runs one job 
 in the order they were queued. Jobs survive a restart: they go back to the queue and
 continue with the postings that are left (after about two minutes if the process was killed).
 
+The fit rules live in `app/llm/prompts/system_prompt.txt`. After changing them, change
+`PROMPT_VERSION` in `app/services/analysis_service.py`: the Sources page then offers to
+re-check the open postings that were analyzed with the older rules.
+
 An analysis stops at the first error that would repeat for every posting (no OpenAI
 credits, wrong key, retired model) or after five failures in a row.
 

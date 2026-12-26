@@ -33,6 +33,7 @@ ACTION_LABELS = {
     "ingest_feed": "Find new",
     "fetch_details": "Read details",
     "analyze": "Analyze fit",
+    "recheck": "Re-check fit",
 }
 
 # status of a finished job -> (label, tone)

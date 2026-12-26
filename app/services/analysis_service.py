@@ -8,18 +8,23 @@ from typing import Any
 
 import openai
 from openai import OpenAI
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
 from app.logger import logger
 from app.models import LLMAnalysis, Opportunity, Source
+from app.repositories.opportunities import still_open_condition
 from app.services.progress import track
 
 PROMPTS_DIR = Path("app/llm/prompts")
 SYSTEM_PROMPT_PATH = PROMPTS_DIR / "system_prompt.txt"
 FIRM_PROFILE_PATH = PROMPTS_DIR / "firm_profile.txt"
 EXAMPLES_DB_PATH = PROMPTS_DIR / "examples_database.csv"
+
+# Change this whenever the rules in the prompt change: postings analyzed with another
+# version can then be checked again ("Re-check open postings" on the Sources page).
+PROMPT_VERSION = "system_prompt_v2"
 
 
 @dataclass
@@ -150,17 +155,44 @@ def _select_opportunities_for_analysis(
     return list(db.scalars(stmt).all())
 
 
+def outdated_open_postings():
+    """Statement for open postings whose latest analysis used older rules; current fits first."""
+    latest = select(func.max(LLMAnalysis.id)).group_by(LLMAnalysis.opportunity_id)
+    return (
+        select(Opportunity)
+        .join(LLMAnalysis, LLMAnalysis.opportunity_id == Opportunity.id)
+        .where(
+            LLMAnalysis.id.in_(latest),
+            func.coalesce(LLMAnalysis.prompt_version, "") != PROMPT_VERSION,
+            Opportunity.status == "detail_fetched",
+            still_open_condition(),
+        )
+        .order_by(LLMAnalysis.is_fit.desc().nullslast(), Opportunity.closing_date.asc().nullsfirst(), Opportunity.id)
+    )
+
+
 def analyze_opportunities(
     db: Session,
     *,
     limit: int = 10,
     source_name: str | None = None,
-    prompt_version: str = "system_prompt_v1",
+    prompt_version: str = PROMPT_VERSION,
+    recheck: bool = False,
 ) -> AnalysisRunResult:
+    """Analyze postings that have no analysis or, with ``recheck``, open ones judged by older rules.
+
+    A re-check adds a new analysis; the latest one counts and the old ones are kept.
+    """
     system_message = _build_system_message()
     client = OpenAI(api_key=settings.openai_api_key)
 
-    opportunities = _select_opportunities_for_analysis(db, limit=limit, source_name=source_name)
+    if recheck:
+        stmt = outdated_open_postings()
+        if source_name:
+            stmt = stmt.join(Opportunity.source).where(Source.name == source_name)
+        opportunities = list(db.scalars(stmt.limit(limit)).all())
+    else:
+        opportunities = _select_opportunities_for_analysis(db, limit=limit, source_name=source_name)
     result = AnalysisRunResult(processed=len(opportunities))
 
     errors_in_a_row = 0

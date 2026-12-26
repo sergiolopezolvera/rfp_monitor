@@ -66,6 +66,12 @@
     <form method="post" action="/jobs/analyze-all">
       <button type="submit" {% if not total_pending_analysis %}disabled{% endif %}>Analyze everything waiting ({{ total_pending_analysis }})</button>
     </form>
+    {% if total_to_recheck %}
+      <p>The fit rules changed. {{ total_to_recheck }} open postings were analyzed with the old rules; checking them again uses OpenAI credits.</p>
+      <form method="post" action="/jobs/recheck-open">
+        <button type="submit" class="secondary">Re-check open postings ({{ total_to_recheck }})</button>
+      </form>
+    {% endif %}
   </section>
 
   {% for source in sources %}

@@ -111,6 +111,7 @@ def run_source_action(
         "ingest_feed": action_set.ingest_feed,
         "fetch_details": action_set.fetch_details,
         "analyze": action_set.analyze,
+        "recheck": lambda db, limit: analyze_opportunities(db, limit=limit, source_name=source_name, recheck=True),
     }
     runner = action_map.get(action)
     if runner is None:
@@ -123,7 +124,7 @@ def run_source_action(
 
 def mostly_failed(action: str, result: Any) -> bool:
     """True when at least half of the postings in a run could not be processed."""
-    if action == "analyze" and isinstance(result, AnalysisRunResult):
+    if action in ("analyze", "recheck") and isinstance(result, AnalysisRunResult):
         return bool(result.stopped_reason) or (result.errors > 0 and result.errors >= result.created)
     if action == "fetch_details":
         updated = sum(1 for _, status in result if status == "updated")
@@ -160,7 +161,7 @@ def summarize_action_result(source_name: str, action: str, result: Any, *, value
         next_step = " Next: “Analyze fit”." if updated else ""
         return f"{label}: " + ", ".join(parts) + "." + next_step
 
-    if action == "analyze" and isinstance(result, AnalysisRunResult):
+    if action in ("analyze", "recheck") and isinstance(result, AnalysisRunResult):
         if not result.processed:
             return f"{label}: no postings were waiting for analysis."
         message = f"{label}: analyzed {result.created} of {result.processed} postings."

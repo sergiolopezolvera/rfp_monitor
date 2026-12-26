@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 import app.models  # noqa: F401
 from app.config import settings
 from app.db import Base, SessionLocal, engine
-from app.services.scrape_service import repair_bidsandtenders_titles
+from app.services.scrape_service import fill_chiefs_of_ontario_closing_dates, repair_bidsandtenders_titles
 from app.services.source_service import seed_default_sources
 from app.web.routes.dashboard import router as dashboard_router
 from app.web.routes.files import router as files_router
@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
         seed_default_sources(db)
         if not settings.is_pull_request:
             repair_bidsandtenders_titles(db)
+            fill_chiefs_of_ontario_closing_dates(db)
 
 
     app = FastAPI(title="RFP Monitor Dashboard", lifespan=lifespan)

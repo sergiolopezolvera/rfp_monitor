@@ -8,7 +8,7 @@ from app.logger import logger
 from app.models import LLMAnalysis, Opportunity, ScrapeRun
 from app.parsers.bidsandtenders_parser import parse_bidsandtenders_notice
 from app.parsers.canadabuys_parser import parse_canadabuys_notice
-from app.parsers.chiefsofontario_parser import parse_chiefs_of_ontario_notice
+from app.parsers.chiefsofontario_parser import extract_closing_date_from_text, parse_chiefs_of_ontario_notice
 from app.parsers.merx_parser import parse_merx_notice
 from app.parsers.nationtalk_parser import parse_nationtalk_notice
 from app.parsers.ontariotenders_parser import parse_ontario_tenders_notice
@@ -133,6 +133,23 @@ def repair_bidsandtenders_titles(db: Session) -> int:
     db.commit()
     logger.info("Bids & Tenders: %s bids without a real title will be read again; removed %s analyses.", len(ids), removed)
     return len(ids)
+
+
+def fill_chiefs_of_ontario_closing_dates(db: Session) -> int:
+    """Set the closing date of saved postings whose text has one the parser used to miss."""
+    source = get_source_by_name(db, "chiefs_of_ontario")
+    if source is None:
+        return 0
+    filled = 0
+    for opportunity in db.scalars(
+        select(Opportunity).where(Opportunity.source_id == source.id, Opportunity.closing_date.is_(None))
+    ):
+        opportunity.closing_date = extract_closing_date_from_text(opportunity.description_raw)
+        filled += opportunity.closing_date is not None
+    db.commit()
+    if filled:
+        logger.info("Chiefs of Ontario: filled in %s missing closing dates.", filled)
+    return filled
 
 
 def _update_bidsandtenders_feed_metadata(db: Session, opp, item) -> bool:

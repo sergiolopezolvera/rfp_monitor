@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.config import settings
 from app.logger import logger
 from app.models import Opportunity
+from app.repositories.opportunities import still_open_condition
 from app.utils.time import utcnow
 
 
@@ -214,6 +215,7 @@ def export_opportunities_to_excel(
     created_from: date | None = None,
     created_to: date | None = None,
     closing_after: date | None = None,
+    open_only: bool = False,
     source_name: str | None = None,
     status: str | None = None,
     fit_result: str | None = None,
@@ -237,6 +239,8 @@ def export_opportunities_to_excel(
         stmt = stmt.where(Opportunity.created_at < _date_after(created_to))
     if closing_after:
         stmt = stmt.where(Opportunity.closing_date >= closing_after)
+    if open_only:
+        stmt = stmt.where(still_open_condition())
     if source_name:
         stmt = stmt.where(Opportunity.source.has(name=source_name))
     if status:

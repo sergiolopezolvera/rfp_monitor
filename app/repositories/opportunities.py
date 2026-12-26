@@ -1,11 +1,27 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
-from sqlalchemy import case, or_, select
+from sqlalchemy import and_, case, or_, select
 from sqlalchemy.orm import Session
 
 from app.logger import logger
 from app.models import Opportunity
 from app.utils.time import utcnow
+
+# A posting without a closing date counts as open for this long after it came out.
+UNDATED_OPEN_DAYS = 45
+
+
+def still_open_condition():
+    """Postings that close today or later, or that came out recently and have no closing date."""
+    cutoff = utcnow() - timedelta(days=UNDATED_OPEN_DAYS)
+    return or_(
+        Opportunity.closing_date >= date.today(),
+        and_(
+            Opportunity.closing_date.is_(None),
+            Opportunity.created_at >= cutoff,
+            or_(Opportunity.publication_date.is_(None), Opportunity.publication_date >= cutoff.date()),
+        ),
+    )
 
 
 def _fit_to_columns(fields: dict) -> dict:

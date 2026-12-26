@@ -18,19 +18,14 @@ def _resolve_filters(
     fit: str | None,
     fit_result: str | None,
     fit_level: str | None,
-    open_only: bool,
-    closing_after: date | None,
-) -> tuple[str | None, str | None, date | None]:
+) -> tuple[str | None, str | None]:
     """Turn the simple UI controls into the query parameters the services expect.
 
-    ``fit`` (one dropdown) wins over the older ``fit_result``/``fit_level`` pair, and
-    "only open" means "closing today or later".
+    ``fit`` (one dropdown) wins over the older ``fit_result``/``fit_level`` pair.
     """
     if fit:
         fit_result, fit_level = fit_filter_to_params(fit)
-    if open_only and closing_after is None:
-        closing_after = date.today()
-    return fit_result or None, fit_level or None, closing_after
+    return fit_result or None, fit_level or None
 
 
 @router.get("/opportunities")
@@ -50,12 +45,10 @@ def opportunities_page(
 ):
     today = date.today()
     week_start = today - timedelta(days=today.weekday())
-    resolved_fit, resolved_level, resolved_closing = _resolve_filters(
+    resolved_fit, resolved_level = _resolve_filters(
         fit=fit,
         fit_result=fit_result,
         fit_level=fit_level,
-        open_only=open_only,
-        closing_after=closing_after,
     )
     opportunity_page = list_opportunities_page(
         db,
@@ -66,7 +59,8 @@ def opportunities_page(
         fit_level=resolved_level,
         created_from=created_from,
         created_to=created_to,
-        closing_after=resolved_closing,
+        closing_after=closing_after,
+        open_only=open_only,
     )
 
     current_filters = {
@@ -111,18 +105,17 @@ def export_opportunities(
     open_only: bool = Query(default=False),
     db: Session = Depends(get_db),
 ):
-    resolved_fit, resolved_level, resolved_closing = _resolve_filters(
+    resolved_fit, resolved_level = _resolve_filters(
         fit=fit,
         fit_result=fit_result,
         fit_level=fit_level,
-        open_only=open_only,
-        closing_after=closing_after,
     )
     result = export_opportunities_to_excel(
         db,
         created_from=created_from,
         created_to=created_to,
-        closing_after=resolved_closing,
+        closing_after=closing_after,
+        open_only=open_only,
         source_name=source,
         status=status,
         fit_result=resolved_fit,

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.services.job_service import enqueue_job, list_active_jobs, request_cancel
 from app.web.dependencies import get_db
-from app.web.queries import list_sources_with_counts
+from app.web.queries import count_postings_to_recheck, list_sources_with_counts
 
 router = APIRouter()
 
@@ -45,6 +45,18 @@ def analyze_all(request: Request, db: Session = Depends(get_db)):
         return redirect_to_sources("Every source with postings waiting is already being analyzed.", "info")
     total = sum(source.pending_analysis for source in waiting)
     return redirect_to_sources(f"Analyzing {total} postings from {len(waiting)} sources in the background.")
+
+
+@router.post("/jobs/recheck-open")
+def recheck_open(db: Session = Depends(get_db)):
+    """Analyze again the open postings that were judged by older rules."""
+    counts = count_postings_to_recheck(db)
+    if not counts:
+        return redirect_to_sources("Every open posting was already analyzed with the current rules.", "info")
+    queued = [enqueue_job(db, source_id=source_id, action="recheck", requested_value=None)[1] for source_id in counts]
+    if not any(queued):
+        return redirect_to_sources("The open postings are already being checked again.", "info")
+    return redirect_to_sources(f"Checking {sum(counts.values())} open postings again in the background.")
 
 
 @router.post("/jobs/{job_id}/cancel")

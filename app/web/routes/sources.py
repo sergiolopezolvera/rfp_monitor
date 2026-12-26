@@ -6,7 +6,7 @@ from app.services.job_service import enqueue_job, jobs_by_source
 from app.web.actions import get_source_action_config
 from app.web.dependencies import get_db, get_flash, templates
 from app.web.labels import action_label, source_label
-from app.web.queries import list_sources_with_counts
+from app.web.queries import count_postings_to_recheck, list_sources_with_counts
 from app.web.routes.jobs import redirect_to_sources
 
 router = APIRouter()
@@ -24,6 +24,7 @@ def sources_page(request: Request, db: Session = Depends(get_db)):
             "action_configs": action_configs,
             "jobs": jobs_by_source(db),
             "total_pending_analysis": sum(source.pending_analysis for source in sources),
+            "total_to_recheck": sum(count_postings_to_recheck(db).values()),
             "flash": get_flash(request),
             "active_nav": "sources",
         },

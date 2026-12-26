@@ -179,6 +179,14 @@ SUBMISSION_PATTERNS = [
     ),
 ]
 
+# --- MEDIUM CONFIDENCE ("by January 1, 2027, 12:00 p.m."): only a deadline has a time ---
+BY_DATE_AND_TIME_PATTERN = re.compile(
+    r"\b(?:by|before|no later than)\s+(?:\w+day,?\s+)?"
+    r"(January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+(\d{1,2})(?:st|nd|rd|th)?[,]?\s+(\d{4})\s*,?\s*(?:at\s+)?\d{1,2}(?::\d{2})?\s*[ap]\.?m\b",
+    re.IGNORECASE,
+)
+
 # --- LOW CONFIDENCE (fallback, very constrained) ---
 FALLBACK_PATTERN = re.compile(
     r"(January|February|March|April|May|June|July|August|September|October|November|December)"
@@ -194,7 +202,7 @@ def _parse_date_parts(month: str, day: str, year: str) -> date | None:
         return None
 
 
-def _extract_closing_date_from_text(text: str | None) -> date | None:
+def extract_closing_date_from_text(text: str | None) -> date | None:
     if not text:
         return None
 
@@ -216,6 +224,11 @@ def _extract_closing_date_from_text(text: str | None) -> date | None:
         match = pattern.search(text)
         if match:
             return _parse_date_parts(match.group(2), match.group(3), match.group(4))
+
+    for match in BY_DATE_AND_TIME_PATTERN.finditer(text):
+        context = text[max(0, match.start() - 80) : match.start()].lower()
+        if not any(other in context for other in ("question", "inquir", "enquir", "clarification")):
+            return _parse_date_parts(match.group(1), match.group(2), match.group(3))
 
     # --- 3. FALLBACK (VERY CAREFUL) ---
     # Only accept fallback if it's near "deadline" context
@@ -300,8 +313,8 @@ def parse_chiefs_of_ontario_notice(html: str) -> dict[str, Any]:
     description = _extract_description(soup)
 
     closing_date = (
-        _extract_closing_date_from_text(description)
-        or _extract_closing_date_from_text(full_text)
+        extract_closing_date_from_text(description)
+        or extract_closing_date_from_text(full_text)
     )
 
     data: dict[str, Any] = {
