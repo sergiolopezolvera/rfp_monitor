@@ -161,15 +161,19 @@ def test_recheck_button_for_a_single_source(client, sessions) -> None:
         assert [(j.source_id, j.action, j.requested_value) for j in db.query(Job)] == [(1, "recheck", 1)]
 
 
-def test_only_physical_works_mismatches_of_the_previous_rules_are_rechecked(sessions) -> None:
+def test_only_affected_results_of_compatible_rules_are_rechecked(sessions) -> None:
+    cases = [
+        ("Green Infrastructure Strategy", False, "Mismatch under Guideline #0A", True),
+        ("Software Strategy", False, "Mismatch under Guideline #3", False),
+        ("Snow removal", False, "Mismatch under Guideline #0A", False),
+        ("Housing Study", True, "High", False),
+        ("RFI on digital tools", True, "High", True),
+    ]
     with sessions() as db:
-        _add(db, 1, version=analysis_service.PREVIOUS_VERSION, fit=False, title="Green Infrastructure Strategy")
-        _add(db, 2, version=analysis_service.PREVIOUS_VERSION, fit=False, title="Software Strategy")
-        _add(db, 3, version=analysis_service.PREVIOUS_VERSION, title="Housing Study")
-        _add(db, 4, version=analysis_service.PREVIOUS_VERSION, fit=False, title="Snow removal")
-        db.flush()
-        db.query(LLMAnalysis).filter_by(opportunity_id=4).one().reasoning = "Mismatch under Guideline #0A: works"
-        db.query(LLMAnalysis).filter_by(opportunity_id=1).one().reasoning = "Mismatch under Guideline #0A: works"
-        db.query(LLMAnalysis).filter_by(opportunity_id=2).one().reasoning = "Mismatch under Guideline #3"
+        for number, (title, fit, reasoning, _) in enumerate(cases, start=1):
+            _add(db, number, version="system_prompt_v3", fit=fit, title=title)
+            db.flush()
+            db.query(LLMAnalysis).filter_by(opportunity_id=number).one().reasoning = reasoning
         db.commit()
-        assert [o.id for o in db.scalars(analysis_service.outdated_open_postings())] == [1]
+        found = {o.id for o in db.scalars(analysis_service.outdated_open_postings())}
+    assert found == {number for number, case in enumerate(cases, start=1) if case[3]}

@@ -18,7 +18,9 @@ When a user provides the text of a project opportunity, your task is to immediat
 
   The architectural or engineering design of a specific building or structure (drawings, specifications, construction administration) is treated the same way: isFit: false.
 
-  Guideline #0A covers nothing else. A strategy, plan, study, assessment, evaluation, research, or identification or comparison of options is never physical work, even if it deals with infrastructure, landscape, land, contamination or remediation, and even if engineers or landscape architects must do it. A request for information is not physical work either. For all of these, continue with Guideline #0B or #1.
+  Guideline #0A covers nothing else. A strategy, plan, study, assessment, evaluation, research, or identification or comparison of options is never physical work, even if it deals with infrastructure, landscape, land, contamination or remediation, and even if engineers or landscape architects must do it. The word "strategy", "plan", "study" or "assessment" in the title names the deliverable. For all of these, continue with Guideline #0B or #1; never cite Guideline #0A.
+
+  Requests for information (RFI) are judged by their subject: they fit only if they specifically look for Indigenous firms, or if the services they ask about are ICE core services. RFIs about software, technology, goods or how the government buys, and documents that only summarize the feedback received in an earlier RFI, are isFit: false. An RFI is not Indigenous engagement unless its text says so.
 
   B) Professional work around a construction project is relevant. If the main deliverable is a study, plan, process or service related to a project rather than building it, it is a potential fit. This includes feasibility studies; environmental, economic, social or cultural impact assessments; planning; community participation; Indigenous participation, engagement or consultation; and public awareness or communication with the community about the project. Continue with Guideline #1 and treat these as a core service match. Assign High if the work centres on Indigenous participation or community engagement or consultation, or otherwise has a trigger under Guideline #1A; assign at least Medium for the others.
 
@@ -62,7 +64,12 @@ fitScore: null
 - "Socio-economic and environmental impact assessment for a proposed highway" -> isFit: true, at least Medium.
 - "Indigenous engagement and consultation services for a bridge replacement project" -> isFit: true, High.
 
+- "RFI on accessible digital technologies" -> isFit: false (technology vendors, no Indigenous or engagement service).
+- "RFI - Summary of feedback and outcomes" -> isFit: false (a report of a closed RFI; nothing to bid on).
+
 ### OUTPUT INSTRUCTIONS ###
+
+Fill the fields in the order shown. First write deliverable: in a few words, what the winning bidder hands over, taken from the text. Then choose deliverableType. Only then apply the guidelines, consistently with that type: physical_work and building_design are isFit: false; study_plan_or_strategy is never a Guideline #0A mismatch. Never claim that a posting involves Indigenous communities unless its text says so.
 our entire response MUST be a single, valid JSON object and nothing else.
 
 Do NOT include any introductory text, explanation, or markdown.
@@ -76,11 +83,13 @@ reasoning: Provide a concise, 1-2 sentence summary explaining why the opportunit
 potentialConcerns: Note any risks, ambiguities, or if you had to rely on Guideline #2. If there are no concerns, leave it as an empty string.
 
 {
+  "deliverable": "<string>",
+  "deliverableType": "<physical_work | building_design | study_plan_or_strategy | engagement_or_facilitation | training_or_program | other_service | goods_or_technology | information_only>",
+  "reasoning": "<string>",
   "isFit": <boolean>,
   "fitScore": "<string | null>",
   "publicationDate": "<YYYY-MM-DD | null>",
   "closingDate": "<YYYY-MM-DD | null>",
-  "reasoning": "<string>",
   "matchedServices": [
     "<string>"
   ],

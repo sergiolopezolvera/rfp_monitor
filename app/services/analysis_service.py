@@ -24,17 +24,12 @@ EXAMPLES_DB_PATH = PROMPTS_DIR / "examples_database.csv"
 
 # Change this whenever the rules in the prompt change: postings analyzed with another
 # version can then be checked again ("Re-check open postings" on the Sources page).
-PROMPT_VERSION = "system_prompt_v3"
-# v3 only narrowed Guideline #0A (physical works), so other v2 results are still valid. The
-# model cited #0A for nearly every mismatch, so only titles that sound like the professional
-# work v3 lets through are worth paying to check again.
-PREVIOUS_VERSION = "system_prompt_v2"
-RECHECK_TITLE_WORDS = (
-    "strateg", "plan", "study", "studies", "assess", "evaluat", "research", "survey", "option",
-    "feasib", "consult", "advis", "engage", "facilitat", "communit", "impact", "environment",
-    "monitor", "review", "analysis", "framework", "policy", "request for information", "rfi",
-    "indigenous", "first nation", "métis", "metis", "inuit", "aboriginal", "reconciliation",
-)
+PROMPT_VERSION = "system_prompt_v4"
+# v3 and v4 only changed how studies and requests for information are told apart from physical
+# works (Guideline #0A). Other results of v2 and v3 are still valid and not worth paying for again.
+COMPATIBLE_VERSIONS = ("system_prompt_v2", "system_prompt_v3")
+STUDY_TITLE_WORDS = ("strateg", "plan", "study", "studies", "assess", "evaluat", "feasib", "option", "research")
+RFI_TITLE_WORDS = ("request for information", "rfi")
 
 
 @dataclass
@@ -174,15 +169,19 @@ def outdated_open_postings():
         .where(
             LLMAnalysis.id.in_(latest),
             or_(
-                func.coalesce(LLMAnalysis.prompt_version, "").not_in((PROMPT_VERSION, PREVIOUS_VERSION)),
+                func.coalesce(LLMAnalysis.prompt_version, "").not_in((PROMPT_VERSION, *COMPATIBLE_VERSIONS)),
                 and_(
-                    LLMAnalysis.prompt_version == PREVIOUS_VERSION,
-                    LLMAnalysis.is_fit.is_(False),
-                    LLMAnalysis.reasoning.contains("#0A"),
+                    LLMAnalysis.prompt_version.in_(COMPATIBLE_VERSIONS),
                     or_(
-                        *(Opportunity.title.icontains(word) for word in RECHECK_TITLE_WORDS),
-                        Opportunity.organization.icontains("nation "),
-                        Opportunity.organization.iendswith("nation"),
+                        and_(
+                            LLMAnalysis.is_fit.is_(False),
+                            LLMAnalysis.reasoning.contains("#0A"),
+                            or_(*(Opportunity.title.icontains(word) for word in STUDY_TITLE_WORDS)),
+                        ),
+                        and_(
+                            LLMAnalysis.is_fit.is_(True),
+                            or_(*(Opportunity.title.icontains(word) for word in RFI_TITLE_WORDS)),
+                        ),
                     ),
                 ),
             ),
