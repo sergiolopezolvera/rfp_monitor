@@ -8,7 +8,7 @@ from typing import Any
 
 import openai
 from openai import OpenAI
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
@@ -24,7 +24,9 @@ EXAMPLES_DB_PATH = PROMPTS_DIR / "examples_database.csv"
 
 # Change this whenever the rules in the prompt change: postings analyzed with another
 # version can then be checked again ("Re-check open postings" on the Sources page).
-PROMPT_VERSION = "system_prompt_v2"
+PROMPT_VERSION = "system_prompt_v3"
+# v3 only narrowed Guideline #0A (physical works), so other v2 results are still valid.
+PREVIOUS_VERSION = "system_prompt_v2"
 
 
 @dataclass
@@ -163,7 +165,14 @@ def outdated_open_postings():
         .join(LLMAnalysis, LLMAnalysis.opportunity_id == Opportunity.id)
         .where(
             LLMAnalysis.id.in_(latest),
-            func.coalesce(LLMAnalysis.prompt_version, "") != PROMPT_VERSION,
+            or_(
+                func.coalesce(LLMAnalysis.prompt_version, "").not_in((PROMPT_VERSION, PREVIOUS_VERSION)),
+                and_(
+                    LLMAnalysis.prompt_version == PREVIOUS_VERSION,
+                    LLMAnalysis.is_fit.is_(False),
+                    LLMAnalysis.reasoning.contains("#0A"),
+                ),
+            ),
             Opportunity.status == "detail_fetched",
             still_open_condition(),
         )
