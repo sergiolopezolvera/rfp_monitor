@@ -4,9 +4,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import Base
-from app.models import Opportunity, Source
+from app.models import LLMAnalysis, Opportunity, Source
 from app.schemas import FeedOpportunity
-from app.services.scrape_service import ingest_bidsandtenders_feed
+from app.services.scrape_service import (
+    fetch_bidsandtenders_details,
+    ingest_bidsandtenders_feed,
+    repair_bidsandtenders_titles,
+)
 
 
 def _build_session() -> Session:
@@ -153,3 +157,35 @@ def test_detail_fetch_keeps_going_after_one_bad_posting(monkeypatch) -> None:
     assert sorted(status for _, status in results) == ["error", "updated"]
     assert db.get(Opportunity, bad.id).status == "detail_error"
     assert db.get(Opportunity, good.id).status == "detail_fetched"
+
+
+def test_bids_titled_view_are_read_and_analyzed_again(monkeypatch) -> None:
+    db = _build_session()
+    source = Source(name="bidsandtenders", base_url="https://bids.bidsandtenders.ca")
+    other = Source(name="merx", base_url="https://www.merx.com")
+    db.add_all([source, other])
+    db.commit()
+    wrong = Opportunity(source_id=source.id, url="https://x/1", title="View", organization="City of Burnaby", status="detail_fetched")
+    right = Opportunity(source_id=source.id, url="https://x/2", title="Viewpoint Park Study", status="detail_fetched")
+    elsewhere = Opportunity(source_id=other.id, url="https://x/3", title="View", status="detail_fetched")
+    db.add_all([wrong, right, elsewhere])
+    db.commit()
+    db.add_all([LLMAnalysis(opportunity_id=o.id, is_fit=False) for o in (wrong, right, elsewhere)])
+    db.commit()
+
+    assert repair_bidsandtenders_titles(db) == 1
+    assert repair_bidsandtenders_titles(db) == 0
+    assert (wrong.title, wrong.status, wrong.organization) == (None, "discovered", "City of Burnaby")
+    assert {a.opportunity_id for a in db.query(LLMAnalysis)} == {right.id, elsewhere.id}
+
+    monkeypatch.setattr("app.services.scrape_service.write_text_file", lambda path, text: None)
+    monkeypatch.setattr(
+        "app.services.scrape_service.BidsAndTendersConnector.fetch_notice_html",
+        lambda self, url: """<h1>247-12-26 - Refuse Truck</h1><h2>View Details</h2><table>
+            <tr><th>Bid Number:</th><td>247-12-26</td></tr>
+            <tr><th>Bid Name:</th><td>Supply and Delivery of One Refuse Truck</td></tr>
+            <tr><th>Bid Status:</th><td>Open</td></tr></table>""",
+    )
+    fetch_bidsandtenders_details(db, limit=10)
+    db.refresh(wrong)
+    assert (wrong.title, wrong.status) == ("Supply and Delivery of One Refuse Truck", "detail_fetched")

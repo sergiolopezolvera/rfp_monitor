@@ -193,3 +193,39 @@ def test_search_stops_when_page_repeats() -> None:
     items = connector.fetch_search_items(limit=50)
     assert len(items) == 1
     assert calls["n"] <= 2
+
+
+def _live_card(url: str, name: str, *, mark: str = "", link: str = "View") -> str:
+    """One result as the site shows it since December 2026: heading, terms and a button."""
+    return f"""
+    <li>
+      <div><h4>{name}{mark}</h4><span>Open</span></div>
+      <dl>
+        <dt>Published date</dt><dd>Dec 24, 2026, 7:00 PM</dd>
+        <dt>Organization</dt><dd>City of London</dd>
+      </dl>
+      <div><a href="{url}" aria-label="View opportunity details for {name} (opens in new tab)">{link}</a></div>
+    </li>"""
+
+
+def test_cards_with_a_view_button_use_the_heading_as_name() -> None:
+    html = (
+        "<h2>Bid opportunities search and results</h2><h3>Search results</h3><ul>"
+        + _live_card(ST_JOHNS, "RFP-2026-411 - Transit Signal Plan", mark="<span> $</span>")
+        + _live_card(HALIFAX, "4463 - Inflow Reduction Strategy")
+        + "</ul>"
+    )
+    connector = _connector()
+    records, _ = connector._parse_search_html(html, OPPORTUNITIES_SEARCH_URL)
+    items = [connector._search_record_to_item(record) for record in records]
+
+    assert [item.title for item in items] == ["Transit Signal Plan", "Inflow Reduction Strategy"]
+    assert [item.reference_number for item in items] == ["RFP-2026-411", "4463"]
+
+
+def test_view_button_without_heading_uses_its_label() -> None:
+    connector = _connector()
+    card = _live_card(HALIFAX, "4463 - Inflow Reduction Strategy").replace("<h4>", "<b>").replace("</h4>", "</b>")
+    records, _ = connector._parse_search_html(f"<ul>{card}{card.replace('c93c', 'aaaa')}</ul>", OPPORTUNITIES_SEARCH_URL)
+
+    assert [record["name"] for record in records] == ["4463 - Inflow Reduction Strategy"] * 2

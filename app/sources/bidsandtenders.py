@@ -119,6 +119,14 @@ TOTAL_KEYS = ("total", "totalCount", "recordsTotal", "count")
 ROW_KEYS = ("tenders", "items", "rows", "data", "results")
 MAX_DESCRIPTION_CHARS = 4000
 
+GENERIC_LINK_TEXTS = {"", "view", "view bid", "view details", "view more", "details", "open"}
+# The card's button is labelled "View opportunity details for <bid name> (opens in new tab)".
+LINK_LABEL_PREFIX = "view opportunity details for "
+NEW_TAB_NOTE_RE = re.compile(r"\s*\(opens in (?:a )?new (?:tab|window)\)\s*$", re.IGNORECASE)
+# A "$" after the name marks bids with document fees.
+FEE_MARK_RE = re.compile(r"\s+\$$")
+HEADING_RE = re.compile(r"^h[1-6]$")
+
 
 class BidsAndTendersError(RuntimeError):
     """The portal answered something the connector cannot use."""
@@ -139,6 +147,12 @@ def _get_field(record: dict[str, Any], keys: Iterable[str]) -> Any:
             continue
         return value
     return None
+
+
+def is_generic_link_text(text: str | None) -> bool:
+    """True for button labels such as "View", which say nothing about the bid."""
+    normalized = " ".join((text or "").split()).lower()
+    return normalized in GENERIC_LINK_TEXTS or normalized.startswith(LINK_LABEL_PREFIX)
 
 
 def _snippet(text: str, length: int = 300) -> str:
@@ -793,6 +807,24 @@ class BidsAndTendersConnector:
             node = parent
         return node if node is not link else link.parent
 
+    def _bid_name(self, link: Tag, row: Tag | None) -> str | None:
+        """The bid name for a result: the link text, or the card heading if the link is a button."""
+        text = self._normalize_whitespace(link.get_text(" ", strip=True))
+        if not is_generic_link_text(text):
+            return text
+
+        heading = link.find_previous(HEADING_RE)
+        if heading is not None and row is not None and row in heading.parents:
+            name = self._normalize_whitespace(heading.get_text(" ", strip=True))
+            if name:
+                return FEE_MARK_RE.sub("", name)
+
+        for label in (link.get("aria-label"), link.get("title"), text):
+            label = self._normalize_whitespace(label) or ""
+            if label.lower().startswith(LINK_LABEL_PREFIX):
+                return NEW_TAB_NOTE_RE.sub("", label[len(LINK_LABEL_PREFIX):]) or None
+        return None
+
     @staticmethod
     def _table_headers(row: Tag) -> list[str]:
         table = row.find_parent("table")
@@ -832,8 +864,8 @@ class BidsAndTendersConnector:
                 continue
             seen.add(href)
 
-            record: dict[str, Any] = {"url": href, "name": link.get_text(" ", strip=True) or None}
             row = self._row_for_link(link)
+            record: dict[str, Any] = {"url": href, "name": self._bid_name(link, row)}
             if row is None:
                 records.append(record)
                 continue
@@ -865,7 +897,7 @@ class BidsAndTendersConnector:
                 if key in {"closing", "published"}:
                     record[key] = self._cell_datetime_text(cell) if not inline else text
                 elif key == "name":
-                    record.setdefault("name", text)
+                    record["name"] = record.get("name") or text
                 elif key and text:
                     record[key] = text
                 elif ISO_DATETIME_RE.search(str(cell)):

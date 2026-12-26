@@ -1,11 +1,11 @@
 import json
 from time import sleep
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.logger import logger
-from app.models import Opportunity, ScrapeRun
+from app.models import LLMAnalysis, Opportunity, ScrapeRun
 from app.parsers.bidsandtenders_parser import parse_bidsandtenders_notice
 from app.parsers.canadabuys_parser import parse_canadabuys_notice
 from app.parsers.chiefsofontario_parser import parse_chiefs_of_ontario_notice
@@ -20,7 +20,7 @@ from app.repositories.opportunities import (
 )
 from app.repositories.sources import get_source_by_name
 from app.services.progress import track
-from app.sources.bidsandtenders import BidsAndTendersBlockedError, BidsAndTendersConnector
+from app.sources.bidsandtenders import BidsAndTendersBlockedError, BidsAndTendersConnector, is_generic_link_text
 from app.sources.canadabuys import CanadaBuysConnector
 from app.sources.chiefsofontario import ChiefsOfOntarioConnector
 from app.sources.merx import MerxConnector
@@ -105,6 +105,34 @@ def _find_bidsandtenders_by_record_id(db: Session, source_id: int, record_id: st
         .order_by(Opportunity.id.asc())
         .limit(1)
     )
+
+
+def repair_bidsandtenders_titles(db: Session) -> int:
+    """Send bids saved with a button label ("View") as title back to "Read details".
+
+    The posting page has the real name. Analyses made with the wrong title are removed,
+    so those bids are analyzed again. Does nothing once every title is right.
+    """
+    source = get_source_by_name(db, "bidsandtenders")
+    if source is None:
+        return 0
+    rows = db.execute(
+        select(Opportunity.id, Opportunity.title).where(
+            Opportunity.source_id == source.id, Opportunity.title.is_not(None)
+        )
+    ).all()
+    ids = [opportunity_id for opportunity_id, title in rows if is_generic_link_text(title)]
+    if not ids:
+        return 0
+
+    removed = db.execute(delete(LLMAnalysis).where(LLMAnalysis.opportunity_id.in_(ids))).rowcount
+    for opportunity in db.scalars(select(Opportunity).where(Opportunity.id.in_(ids))):
+        opportunity.title = None
+        opportunity.status = "discovered"
+        opportunity.updated_at = utcnow()
+    db.commit()
+    logger.info("Bids & Tenders: %s bids without a real title will be read again; removed %s analyses.", len(ids), removed)
+    return len(ids)
 
 
 def _update_bidsandtenders_feed_metadata(db: Session, opp, item) -> bool:
