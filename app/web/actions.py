@@ -42,7 +42,7 @@ class SourceActionSet:
     analyze: ActionRunner
     ingest_field: ActionFieldConfig = ActionFieldConfig(default=25)
     fetch_field: ActionFieldConfig = ActionFieldConfig(default=10)
-    analyze_field: ActionFieldConfig = ActionFieldConfig(default=10)
+    analyze_field: ActionFieldConfig = ActionFieldConfig(default=10, max_value=2000)
 
 
 def _run_analysis_for_source(source_name: str) -> ActionRunner:
@@ -124,7 +124,7 @@ def run_source_action(
 def mostly_failed(action: str, result: Any) -> bool:
     """True when at least half of the postings in a run could not be processed."""
     if action == "analyze" and isinstance(result, AnalysisRunResult):
-        return result.errors > 0 and result.errors >= result.created
+        return bool(result.stopped_reason) or (result.errors > 0 and result.errors >= result.created)
     if action == "fetch_details":
         updated = sum(1 for _, status in result if status == "updated")
         return len(result) > 0 and len(result) - updated >= updated
@@ -165,7 +165,9 @@ def summarize_action_result(source_name: str, action: str, result: Any, *, value
             return f"{label}: no postings were waiting for analysis."
         message = f"{label}: analyzed {result.created} of {result.processed} postings."
         if result.errors:
-            message += f" {result.errors} failed — check the OpenAI key and quota."
+            message += f" {result.errors} failed."
+        if result.stopped_reason:
+            message += f" {result.stopped_reason}"
         return message
 
     return f"{label}: done."

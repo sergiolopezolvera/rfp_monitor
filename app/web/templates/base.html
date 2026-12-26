@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles.css?v=3" />
+    <link rel="stylesheet" href="/static/styles.css?v=4" />
   </head>
   <body>
     <div class="shell">
@@ -25,34 +25,14 @@
 
       {% if flash.message %}
         <div class="flash {{ flash.level }}" role="status">
-          <strong>{% if flash.level == 'error' %}Something went wrong.{% else %}Done.{% endif %}</strong>
+          {% if flash.level == 'error' %}<strong>Something went wrong.</strong>{% endif %}
           {{ flash.message }}
         </div>
       {% endif %}
 
-      <div class="busy" id="busy" hidden role="status" aria-live="polite">
-        <span class="spinner" aria-hidden="true"></span>
-        <span id="busy-text">Working…</span>
-        <span class="subtle">This can take a few minutes. Keep this tab open.</span>
-      </div>
-
       {% block content %}{% endblock %}
     </div>
 
-    <script>
-      // Long actions run while the page waits: show that something is happening
-      // and stop double clicks.
-      document.querySelectorAll("form[data-busy]").forEach((form) => {
-        form.addEventListener("submit", () => {
-          const busy = document.getElementById("busy");
-          document.getElementById("busy-text").textContent = form.dataset.busy;
-          busy.hidden = false;
-          document.querySelectorAll("form[data-busy] button").forEach((button) => {
-            button.disabled = true;
-          });
-          window.scrollTo({ top: 0, behavior: "smooth" });
-        });
-      });
-    </script>
+    {% block scripts %}{% endblock %}
   </body>
 </html>

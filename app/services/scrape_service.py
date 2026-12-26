@@ -19,6 +19,7 @@ from app.repositories.opportunities import (
     update_opportunity,
 )
 from app.repositories.sources import get_source_by_name
+from app.services.progress import track
 from app.sources.bidsandtenders import BidsAndTendersBlockedError, BidsAndTendersConnector
 from app.sources.canadabuys import CanadaBuysConnector
 from app.sources.chiefsofontario import ChiefsOfOntarioConnector
@@ -175,7 +176,7 @@ def ingest_canadabuys_feed(db: Session, limit: int = 50) -> list[tuple[str, bool
 
         results: list[tuple[str, bool]] = []
 
-        for item in items:
+        for item in track(items):
             opportunity, created = get_or_create_opportunity(
                 db,
                 source_id=source.id,
@@ -252,7 +253,7 @@ def fetch_canadabuys_details(
 
         results: list[tuple[int, str]] = []
 
-        for opp in opportunities:
+        for opp in track(opportunities):
             try:
                 html = connector.fetch_notice_html(opp.url)
                 parsed = parse_canadabuys_notice(html)
@@ -342,7 +343,7 @@ def ingest_merx_feed(db: Session, limit: int = 50) -> list[tuple[str, bool]]:
 
         results: list[tuple[str, bool]] = []
 
-        for item in items:
+        for item in track(items):
             opportunity, created = get_or_create_opportunity(
                 db,
                 source_id=source.id,
@@ -423,7 +424,7 @@ def fetch_merx_details(
         refused_in_a_row = 0
         stopped_early = False
 
-        for opp in opportunities:
+        for opp in track(opportunities):
             try:
                 html = connector.fetch_notice_html(opp.url)
                 refused_in_a_row = 0
@@ -532,7 +533,7 @@ def ingest_bidsandtenders_feed(db: Session, limit: int = 50) -> list[tuple[str, 
         changed_count = 0
         skipped_count = 0
 
-        for item in items:
+        for item in track(items):
             title_normalized = (item.title or "").lower()
             if any(keyword in title_normalized for keyword in BIDSANDTENDERS_EXCLUDED_TITLE_KEYWORDS):
                 logger.info("Skipping Bids & Tenders opportunity due to title filter: %s", item.title)
@@ -604,7 +605,7 @@ def fetch_bidsandtenders_details(db: Session, limit: int = 10) -> list[tuple[int
         results: list[tuple[int, str]] = []
 
         with BidsAndTendersConnector() as connector:
-            for opp in opportunities:
+            for opp in track(opportunities):
                 opp_id, opp_url = opp.id, opp.url
                 try:
                     html = connector.fetch_notice_html(opp.url)
@@ -684,7 +685,7 @@ def ingest_ontario_tenders_feed(db: Session, limit: int = 50) -> list[tuple[str,
 
         results: list[tuple[str, bool]] = []
 
-        for item in items:
+        for item in track(items):
             opportunity, created = get_or_create_opportunity(
                 db,
                 source_id=source.id,
@@ -740,7 +741,7 @@ def fetch_ontario_tenders_details(db: Session, limit: int = 10) -> list[tuple[in
 
         results: list[tuple[int, str]] = []
 
-        for opp in opportunities:
+        for opp in track(opportunities):
             try:
                 html = connector.fetch_notice_html(opp.url)
                 parsed = parse_ontario_tenders_notice(html)
@@ -807,7 +808,7 @@ def ingest_nationtalk_feed(db: Session, limit: int = 50) -> list[tuple[str, bool
 
         results: list[tuple[str, bool]] = []
 
-        for item in items:
+        for item in track(items):
             opportunity, created = get_or_create_opportunity(
                 db,
                 source_id=source.id,
@@ -864,7 +865,7 @@ def fetch_nationtalk_details(
 
         results: list[tuple[int, str]] = []
 
-        for opp in opportunities:
+        for opp in track(opportunities):
             try:
                 html = connector.fetch_notice_html(opp.url)
                 parsed = parse_nationtalk_notice(html)
@@ -935,7 +936,7 @@ def ingest_chiefs_of_ontario_feed(
 
         results: list[tuple[str, bool]] = []
 
-        for item in items:
+        for item in track(items):
             opportunity, created = get_or_create_opportunity(
                 db,
                 source_id=source.id,
@@ -992,7 +993,7 @@ def fetch_chiefs_of_ontario_details(
 
         results: list[tuple[int, str]] = []
 
-        for opp in opportunities:
+        for opp in track(opportunities):
             try:
                 html = connector.fetch_notice_html(opp.url)
                 parsed = parse_chiefs_of_ontario_notice(html)

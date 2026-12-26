@@ -27,11 +27,11 @@
   {% endif %}
 {% endmacro %}
 
-{% macro step_form(source, action, field, button, busy, hint, number, css="") %}
-  <form method="post" action="/sources/{{ source.name }}/actions/{{ action }}" class="step" data-busy="{{ busy }}">
+{% macro step_form(source, action, field, busy_actions, hint, number, css="") %}
+  <form method="post" action="/sources/{{ source.name }}/actions/{{ action }}" class="step">
     <div class="step-head">
       <span class="step-number">{{ number }}</span>
-      <button type="submit" class="{{ css }}">{{ button }}</button>
+      <button type="submit" class="{{ css }}" {% if action in busy_actions %}disabled{% endif %}>{{ action|action_label }}</button>
     </div>
     <label class="step-limit">
       {{ "Pages to scan" if field.name == "pages" else "Up to" }}
@@ -40,6 +40,17 @@
     </label>
     <div class="subtle step-hint">{{ hint }}</div>
   </form>
+{% endmacro %}
+
+{% macro job_row(job) %}
+  <div class="job" data-job="{{ job.id }}">
+    <div class="job-head">
+      <strong>{{ job.action|action_label }}</strong>
+      <span class="job-text subtle">{{ "Waiting for its turn" if job.status == "queued" else "Running" }}</span>
+      <form method="post" action="/jobs/{{ job.id }}/cancel"><button type="submit" class="secondary small">Stop</button></form>
+    </div>
+    <progress {% if job.progress_total %}value="{{ job.progress_done }}" max="{{ job.progress_total }}"{% elif job.status == "queued" %}value="0" max="1"{% endif %}></progress>
+  </div>
 {% endmacro %}
 
 {% block content %}
@@ -51,11 +62,17 @@
       <li><strong>Read details</strong> — opens each new posting and saves its full description.</li>
       <li><strong>Analyze fit</strong> — asks the AI whether each posting matches the firm’s services.</li>
     </ol>
+    <p>Steps run in the background, several sources at a time and one step per source. You can queue all three and close this page.</p>
+    <form method="post" action="/jobs/analyze-all">
+      <button type="submit" {% if not total_pending_analysis %}disabled{% endif %}>Analyze everything waiting ({{ total_pending_analysis }})</button>
+    </form>
   </section>
 
   {% for source in sources %}
     {% set config = action_configs.get(source.name) %}
     {% set label = source.name|source_label %}
+    {% set source_jobs = jobs.get(source.id) %}
+    {% set busy_actions = source_jobs.active|map(attribute="action")|list if source_jobs else [] %}
     <section class="panel source">
       <header class="source-head">
         <div>
@@ -75,13 +92,26 @@
 
       {% if config %}
         <div class="steps">
-          {{ step_form(source, "ingest_feed", config.ingest_field, "Find new", "Finding new opportunities on " ~ label ~ "…",
+          {{ step_form(source, "ingest_feed", config.ingest_field, busy_actions,
                        "Checks the site’s listing", 1) }}
-          {{ step_form(source, "fetch_details", config.fetch_field, "Read details", "Reading postings from " ~ label ~ "…",
+          {{ step_form(source, "fetch_details", config.fetch_field, busy_actions,
                        (source.pending_details ~ " waiting") if source.pending_details else "Nothing waiting", 2, "secondary") }}
-          {{ step_form(source, "analyze", config.analyze_field, "Analyze fit", "Analyzing " ~ label ~ " postings…",
+          {{ step_form(source, "analyze", config.analyze_field, busy_actions,
                        (source.pending_analysis ~ " waiting") if source.pending_analysis else "Nothing waiting", 3, "secondary") }}
         </div>
+      {% endif %}
+
+      {% if source_jobs %}
+        {% for job in source_jobs.active %}{{ job_row(job) }}{% endfor %}
+        {% if source_jobs.last_finished %}
+          {% set last = source_jobs.last_finished %}
+          {% set result_label, result_tone = job_result(last.status) %}
+          <p class="last-job">
+            <span class="badge {{ result_tone }}">{{ result_label }}</span>
+            <span class="subtle">{{ last.action|action_label }}, {{ last.finished_at|time_ago }}:</span>
+            {{ last.message }}
+          </p>
+        {% endif %}
       {% endif %}
 
       <div class="last-runs">
@@ -90,4 +120,46 @@
       </div>
     </section>
   {% endfor %}
+{% endblock %}
+
+{% block scripts %}
+    <script>
+      // Follow the queue without reloading; reload once when a job starts or ends,
+      // unless the user is typing in a field.
+      const rows = new Map([...document.querySelectorAll("[data-job]")].map((row) => [Number(row.dataset.job), row]));
+      const describe = (job) => {
+        if (job.stopping) return "Stopping…";
+        if (job.status === "queued") return "Waiting for its turn";
+        return job.total ? `${job.done} of ${job.total}` : "Running";
+      };
+      async function refresh() {
+        try {
+          const response = await fetch("/jobs/active", { cache: "no-store" });
+          if (!response.ok) return;
+          const { jobs } = await response.json();
+          const ids = new Set(jobs.map((job) => job.id));
+          const changed = jobs.some((job) => !rows.has(job.id)) || [...rows.keys()].some((id) => !ids.has(id));
+          if (changed && document.activeElement?.tagName !== "INPUT") {
+            window.location.replace("/sources");
+            return;
+          }
+          for (const job of jobs) {
+            const row = rows.get(job.id);
+            if (!row) continue;
+            row.querySelector(".job-text").textContent = describe(job);
+            const bar = row.querySelector("progress");
+            if (job.total) {
+              bar.max = job.total;
+              bar.value = job.done;
+            } else if (job.status === "running") {
+              bar.removeAttribute("value");
+            }
+          }
+        } catch {
+          // Offline or restarting: try again on the next tick.
+        }
+      }
+      refresh();
+      setInterval(refresh, 3000);
+    </script>
 {% endblock %}

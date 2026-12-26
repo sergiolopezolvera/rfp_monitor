@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
     openai_model: str = Field(default="gpt-4.1-mini", alias="OPENAI_MODEL")
 
+    # Background jobs. Turn RUN_WORKER off when `python main.py worker` runs separately.
+    run_worker: bool = Field(default=True, alias="RUN_WORKER")
+    worker_threads: int = Field(default=3, ge=1, le=32, alias="WORKER_THREADS")
+    # Set by Render on pull request previews, which share the production database.
+    is_pull_request: bool = Field(default=False, alias="IS_PULL_REQUEST")
+
     data_dir: Path = Field(default=Path("data"), alias="DATA_DIR")
     raw_dir: Path = Field(default=Path("data/raw"), alias="RAW_DIR")
     parsed_dir: Path = Field(default=Path("data/parsed"), alias="PARSED_DIR")

@@ -87,6 +87,40 @@ class ScrapeRun(Base):
         return f"ScrapeRun(id={self.id!r}, source_id={self.source_id!r}, status={self.status!r})"
 
 
+class Job(Base):
+    """A queued or finished background action (see app/services/job_service.py)."""
+
+    __tablename__ = "jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"), nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(50), nullable=False)
+    # Item or page limit; NULL means everything waiting.
+    requested_value: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    status: Mapped[str] = mapped_column(String(20), default="queued", nullable=False, index=True)
+    active_key: Mapped[str | None] = mapped_column(String(100), nullable=True, unique=True)
+    running_source_id: Mapped[int | None] = mapped_column(Integer, nullable=True, unique=True)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    progress_done: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    progress_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    worker_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    source: Mapped["Source"] = relationship()
+
+    def __repr__(self) -> str:
+        return f"Job(id={self.id!r}, source_id={self.source_id!r}, action={self.action!r}, status={self.status!r})"
+
+
 class LLMAnalysis(Base):
     __tablename__ = "llm_analyses"
 

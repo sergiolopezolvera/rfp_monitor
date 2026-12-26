@@ -1,3 +1,6 @@
+import signal
+import threading
+
 import typer
 from rich import print
 
@@ -23,6 +26,7 @@ from app.services.scrape_service import (
     ingest_ontario_tenders_feed,
 )
 from app.services.source_service import get_all_sources, seed_default_sources
+from app.worker import WorkerPool
 
 app = typer.Typer(help="RFP monitoring CLI")
 
@@ -51,6 +55,22 @@ def init() -> None:
     settings.ensure_directories()
     logger.info("Project directories initialized.")
     print("[green]Directories initialized successfully.[/green]")
+
+
+@app.command("worker")
+def worker(threads: int = typer.Option(settings.worker_threads, min=1, max=32)) -> None:
+    """Run queued jobs until stopped. Start as many of these processes as the server can take."""
+    Base.metadata.create_all(bind=engine)
+    stopping = threading.Event()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: stopping.set())
+
+    pool = WorkerPool(SessionLocal, threads=threads)
+    pool.start()
+    print(f"[green]Worker running with {threads} threads. Press Ctrl+C to stop.[/green]")
+    stopping.wait()
+    print("Stopping: running jobs go back to the queue after their current posting.")
+    pool.stop()
 
 
 @app.command("init-db")

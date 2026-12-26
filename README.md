@@ -22,6 +22,8 @@ Configuration comes from environment variables or a local `.env` file (never com
 | `DATABASE_URL` | `sqlite:///data/rfp_monitor.db` | SQLAlchemy URL (SQLite locally, Postgres in the cloud) |
 | `OPENAI_API_KEY` | — | Needed for the `analyze` step |
 | `OPENAI_MODEL` | `gpt-4.1-mini` | Model used for fit analysis |
+| `RUN_WORKER` | `true` | Run queued jobs inside the web app |
+| `WORKER_THREADS` | `3` | Jobs that can run at the same time per process |
 | `LOG_LEVEL` | `INFO` | Logs go to the console and `data/logs/app.log` |
 
 ## Run the CLI
@@ -44,6 +46,29 @@ The web UI is a thin control panel over the same pipeline: it reuses the SQLAlch
 repositories, services, connectors and parsers. When an action fails, the message on the
 Sources page names the error and the full traceback is in `data/logs/app.log`. Failed runs
 also keep the reason in `scrape_runs.log_summary`.
+
+## Background jobs
+
+The buttons on the Sources page add jobs to a queue in the `jobs` table; background threads
+in the web app run them. Several sources run at once, but a source runs one job at a time,
+in the order they were queued. Jobs survive a restart: they go back to the queue and
+continue with the postings that are left (after about two minutes if the process was killed).
+
+An analysis stops at the first error that would repeat for every posting (no OpenAI
+credits, wrong key, retired model) or after five failures in a row.
+
+To run more jobs at once on your own server, use Postgres and start extra workers. They
+share the queue, so any number can run:
+
+```bash
+RUN_WORKER=false uvicorn app.web.main:app --host 0.0.0.0 --port 8000
+python main.py worker --threads 4   # repeat in as many processes as you want
+```
+
+There are six sources, so more than six jobs never run at the same time. Use Postgres when
+running several processes; SQLite is fine for one.
+
+Render pull request previews use the production database but never run jobs.
 
 ## Troubleshooting Bids & Tenders
 

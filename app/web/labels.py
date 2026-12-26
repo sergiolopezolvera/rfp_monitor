@@ -29,6 +29,19 @@ STATUS_LABELS = {
     "new": ("New", "warn", "Not processed yet."),
 }
 
+ACTION_LABELS = {
+    "ingest_feed": "Find new",
+    "fetch_details": "Read details",
+    "analyze": "Analyze fit",
+}
+
+# status of a finished job -> (label, tone)
+JOB_RESULTS = {
+    "done": ("Done", "success"),
+    "failed": ("Failed", "danger"),
+    "cancelled": ("Stopped", "warn"),
+}
+
 FIT_FILTERS = {
     "good": ("fit", ""),
     "high": ("fit", "3"),
@@ -43,6 +56,14 @@ def source_label(name: str | None) -> str:
     if not name:
         return "Unknown source"
     return SOURCE_LABELS.get(name, name.replace("_", " ").title())
+
+
+def action_label(action: str) -> str:
+    return ACTION_LABELS.get(action, action.replace("_", " ").capitalize())
+
+
+def job_result(status: str) -> tuple[str, str]:
+    return JOB_RESULTS.get(status, (status.capitalize(), ""))
 
 
 def status_label(status: str | None) -> str:
@@ -129,5 +150,7 @@ def register(env) -> None:
     env.filters["status_help"] = status_help
     env.filters["closing_text"] = closing_text
     env.filters["closing_tone"] = closing_tone
+    env.filters["action_label"] = action_label
+    env.globals["job_result"] = job_result
     env.globals["fit_label"] = fit_label
     env.globals["fit_tone"] = fit_tone

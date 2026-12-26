@@ -1,14 +1,13 @@
-from urllib.parse import urlencode
-
-from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from app.logger import logger
-from app.web.actions import get_source_action_config, run_source_action
+from app.repositories.sources import get_source_by_name
+from app.services.job_service import enqueue_job, jobs_by_source
+from app.web.actions import get_source_action_config
 from app.web.dependencies import get_db, get_flash, templates
-from app.web.labels import source_label
+from app.web.labels import action_label, source_label
 from app.web.queries import list_sources_with_counts
+from app.web.routes.jobs import redirect_to_sources
 
 router = APIRouter()
 
@@ -23,6 +22,8 @@ def sources_page(request: Request, db: Session = Depends(get_db)):
         context={
             "sources": sources,
             "action_configs": action_configs,
+            "jobs": jobs_by_source(db),
+            "total_pending_analysis": sum(source.pending_analysis for source in sources),
             "flash": get_flash(request),
             "active_nav": "sources",
         },
@@ -30,25 +31,30 @@ def sources_page(request: Request, db: Session = Depends(get_db)):
 
 
 @router.post("/sources/{source_name}/actions/{action}")
-def run_action(
-    request: Request,
+def queue_action(
     source_name: str,
     action: str,
     limit: int = Form(default=10),
     pages: int = Form(default=5),
     db: Session = Depends(get_db),
 ):
-    try:
-        value = pages if source_name == "chiefs_of_ontario" and action == "ingest_feed" else limit
-        message, level = run_source_action(db, source_name, action, value)
-    except Exception as exc:
-        logger.exception("Source action %s/%s failed", source_name, action)
-        step = {"ingest_feed": "Find new", "fetch_details": "Read details", "analyze": "Analyze fit"}.get(action, action)
-        reason = f"{type(exc).__name__}: {exc}"
-        if len(reason) > 500:
-            reason = reason[:500] + "…"
-        message = f"{source_label(source_name)} — “{step}” stopped. Reason: {reason} (Full details in data/logs/app.log.)"
-        level = "error"
+    """Queue the action; a background worker runs it (see app/worker.py)."""
+    config = get_source_action_config(source_name)
+    source = get_source_by_name(db, source_name)
+    fields = {} if config is None else {
+        "ingest_feed": config.ingest_field,
+        "fetch_details": config.fetch_field,
+        "analyze": config.analyze_field,
+    }
+    field = fields.get(action)
+    if source is None or field is None:
+        raise HTTPException(status_code=404, detail="Unknown source or action")
 
-    query_string = urlencode({"message": message, "level": level})
-    return RedirectResponse(url=f"/sources?{query_string}", status_code=303)
+    value = pages if field.name == "pages" else limit
+    value = min(max(value, field.min_value), field.max_value)
+    _, created = enqueue_job(db, source_id=source.id, action=action, requested_value=value)
+
+    name = f"{source_label(source_name)} — “{action_label(action)}”"
+    if created:
+        return redirect_to_sources(f"{name} is in the queue. You can leave this page; it keeps running.")
+    return redirect_to_sources(f"{name} is already queued or running.", "info")

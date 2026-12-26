@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import openai
 from openai import OpenAI
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.config import settings
 from app.logger import logger
 from app.models import LLMAnalysis, Opportunity, Source
+from app.services.progress import track
 
 PROMPTS_DIR = Path("app/llm/prompts")
 SYSTEM_PROMPT_PATH = PROMPTS_DIR / "system_prompt.txt"
@@ -25,6 +27,25 @@ class AnalysisRunResult:
     processed: int = 0
     created: int = 0
     errors: int = 0
+    # Why the run ended before its last posting, in words for the user.
+    stopped_reason: str | None = None
+
+
+# Whatever the cause, more postings are not going to work after this many failures.
+MAX_ERRORS_IN_A_ROW = 5
+
+
+def _fatal_error_reason(exc: Exception) -> str | None:
+    """Explain errors that will repeat for every posting, or return None."""
+    if isinstance(exc, openai.AuthenticationError | openai.PermissionDeniedError):
+        return "OpenAI rejected the API key. Check OPENAI_API_KEY."
+    if isinstance(exc, openai.NotFoundError):
+        return f"OpenAI does not offer the model {settings.openai_model} to this account. Change OPENAI_MODEL."
+    if isinstance(exc, openai.RateLimitError):
+        text = str(exc).lower()
+        if any(word in text for word in ("credits", "quota", "billing")):
+            return "The OpenAI account has no credits left. Add credits and run the analysis again."
+    return None
 
 
 def _read_text_file(path: Path) -> str:
@@ -142,7 +163,8 @@ def analyze_opportunities(
     opportunities = _select_opportunities_for_analysis(db, limit=limit, source_name=source_name)
     result = AnalysisRunResult(processed=len(opportunities))
 
-    for opp in opportunities:
+    errors_in_a_row = 0
+    for opp in track(opportunities):
         try:
             response = client.chat.completions.create(
                 model=settings.openai_model,
@@ -174,11 +196,19 @@ def analyze_opportunities(
             db.add(analysis)
             db.commit()
             result.created += 1
+            errors_in_a_row = 0
 
         except Exception as exc:
             logger.exception("Failed to analyze opportunity %s: %s", opp.id, exc)
             db.rollback()
             result.errors += 1
+            errors_in_a_row += 1
+            result.stopped_reason = _fatal_error_reason(exc)
+            if result.stopped_reason is None and errors_in_a_row >= MAX_ERRORS_IN_A_ROW:
+                result.stopped_reason = f"{errors_in_a_row} postings failed in a row. Last error: {exc}"[:500]
+            if result.stopped_reason:
+                logger.error("Stopping the analysis: %s", result.stopped_reason)
+                break
 
     logger.info(
         "Opportunity analysis completed. processed=%s created=%s errors=%s",
