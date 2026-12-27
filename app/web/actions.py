@@ -8,12 +8,14 @@ from sqlalchemy.orm import Session
 
 from app.services.analysis_service import AnalysisRunResult, analyze_opportunities
 from app.services.scrape_service import (
+    fetch_afn_details,
     fetch_bidsandtenders_details,
     fetch_canadabuys_details,
     fetch_chiefs_of_ontario_details,
     fetch_merx_details,
     fetch_nationtalk_details,
     fetch_ontario_tenders_details,
+    ingest_afn_feed,
     ingest_bidsandtenders_feed,
     ingest_canadabuys_feed,
     ingest_chiefs_of_ontario_feed,
@@ -89,6 +91,11 @@ SOURCE_ACTIONS: dict[str, SourceActionSet] = {
             min_value=1,
             max_value=50,
         ),
+    ),
+    "afn": SourceActionSet(
+        ingest_feed=lambda db, limit: ingest_afn_feed(db, limit=limit),
+        fetch_details=lambda db, limit: fetch_afn_details(db, limit=limit),
+        analyze=_run_analysis_for_source("afn"),
     ),
 }
 

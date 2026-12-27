@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.logger import logger
 from app.models import LLMAnalysis, Opportunity, ScrapeRun
+from app.parsers.afn_parser import parse_afn_notice
 from app.parsers.bidsandtenders_parser import parse_bidsandtenders_notice
 from app.parsers.canadabuys_parser import parse_canadabuys_notice
 from app.parsers.chiefsofontario_parser import extract_closing_date_from_text, parse_chiefs_of_ontario_notice
@@ -20,6 +21,7 @@ from app.repositories.opportunities import (
 )
 from app.repositories.sources import get_source_by_name
 from app.services.progress import track
+from app.sources.afn import AFNConnector
 from app.sources.bidsandtenders import BidsAndTendersBlockedError, BidsAndTendersConnector, is_generic_link_text
 from app.sources.canadabuys import CanadaBuysConnector
 from app.sources.chiefsofontario import ChiefsOfOntarioConnector
@@ -1086,6 +1088,131 @@ def fetch_chiefs_of_ontario_details(
             items_failed=errors, extra={"errors": errors}
         )
         logger.info("Chiefs of Ontario detail fetch completed for %s opportunities.", len(results))
+        return results
+    except Exception as exc:
+        _finish_run(db, run, error=exc, status="error", action="fetch_details", requested_value=limit, requested_unit="items", items_found=0, items_failed=1)
+        raise
+
+
+def ingest_afn_feed(
+    db: Session,
+    limit: int = 25,
+) -> list[tuple[str, bool]]:
+    source = get_source_by_name(db, "afn")
+    if source is None:
+        raise ValueError("Source 'afn' is not registered in the database.")
+    run = _start_run(db, source_id=source.id)
+
+    try:
+        connector = AFNConnector()
+        items = connector.fetch_feed_items(limit=limit)
+
+        results: list[tuple[str, bool]] = []
+
+        for item in track(items):
+            opportunity, created = get_or_create_opportunity(
+                db,
+                source_id=source.id,
+                url=str(item.url),
+                title=item.title,
+                source_record_id=item.source_record_id,
+                notice_type=item.notice_type,
+                organization=item.organization,
+                publication_date=item.date_published.date() if item.date_published else None,
+                status="discovered",
+            )
+            results.append((opportunity.url, created))
+
+        created_count = sum(1 for _, created in results if created)
+        existing_count = len(results) - created_count
+        _finish_run(
+            db, run, status="success", action="ingest_feed", requested_value=limit,
+            requested_unit="items", items_found=len(items), items_inserted=created_count,
+            items_updated=existing_count
+        )
+        logger.info(
+            "AFN ingestion completed. total=%s new=%s existing=%s",
+            len(results),
+            created_count,
+            existing_count,
+        )
+        return results
+    except Exception as exc:
+        _finish_run(db, run, error=exc, status="error", action="ingest_feed", requested_value=limit, requested_unit="items", items_found=0, items_failed=1)
+        raise
+
+
+def fetch_afn_details(
+    db: Session,
+    limit: int = 20,
+    *,
+    retry_error_after_minutes: int = 60,
+    retry_blocked_after_minutes: int = 360,
+) -> list[tuple[int, str]]:
+    source = get_source_by_name(db, "afn")
+    if source is None:
+        raise ValueError("Source 'afn' is not registered in the database.")
+    run = _start_run(db, source_id=source.id)
+
+    try:
+        connector = AFNConnector()
+        opportunities = list_opportunities_for_detail_fetch(
+            db,
+            source_id=source.id,
+            limit=limit,
+            include_statuses=("discovered", "detail_error", "detail_blocked"),
+            retry_error_after_minutes=retry_error_after_minutes,
+            retry_blocked_after_minutes=retry_blocked_after_minutes,
+        )
+
+        results: list[tuple[int, str]] = []
+
+        for opp in track(opportunities):
+            try:
+                payload = connector.fetch_notice_json(opp.source_record_id)
+                parsed = parse_afn_notice(payload)
+
+                record_id = f"opp_{opp.id}"
+                html_path = build_raw_html_path("afn", record_id)
+                text_path = build_raw_text_path("afn", record_id)
+
+                write_text_file(html_path, payload)
+                write_text_file(text_path, parsed["raw_text"])
+
+                content_hash = sha256_text(payload)
+
+                update_opportunity(
+                    db,
+                    opp,
+                    title=parsed.get("title") or opp.title,
+                    description_raw=parsed.get("description_raw") or opp.description_raw,
+                    organization=parsed.get("organization") or opp.organization,
+                    publication_date=parsed.get("publication_date") or opp.publication_date,
+                    closing_date=parsed.get("closing_date") or opp.closing_date,
+                    raw_html_path=str(html_path),
+                    raw_text_path=str(text_path),
+                    hash_content=content_hash,
+                    status="detail_fetched",
+                )
+                results.append((opp.id, "updated"))
+
+            except Exception as exc:
+                logger.warning(
+                    "Failed to fetch/process AFN detail for opportunity %s: %s",
+                    opp.id,
+                    exc,
+                )
+                update_opportunity(db, opp, status="detail_error")
+                results.append((opp.id, "error"))
+
+        updated = sum(1 for _, status in results if status == "updated")
+        errors = sum(1 for _, status in results if status == "error")
+        _finish_run(
+            db, run, status="success", action="fetch_details", requested_value=limit,
+            requested_unit="items", items_found=len(opportunities), items_updated=updated,
+            items_failed=errors, extra={"errors": errors}
+        )
+        logger.info("AFN detail fetch completed for %s opportunities.", len(results))
         return results
     except Exception as exc:
         _finish_run(db, run, error=exc, status="error", action="fetch_details", requested_value=limit, requested_unit="items", items_found=0, items_failed=1)

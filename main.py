@@ -12,12 +12,14 @@ from app.repositories.opportunities import list_opportunities as repo_list_oppor
 from app.services.analysis_service import analyze_opportunities
 from app.services.export_service import export_new_opportunities_to_excel
 from app.services.scrape_service import (
+    fetch_afn_details,
     fetch_bidsandtenders_details,
     fetch_canadabuys_details,
     fetch_chiefs_of_ontario_details,
     fetch_merx_details,
     fetch_nationtalk_details,
     fetch_ontario_tenders_details,
+    ingest_afn_feed,
     ingest_bidsandtenders_feed,
     ingest_canadabuys_feed,
     ingest_chiefs_of_ontario_feed,
@@ -454,6 +456,29 @@ def fetch_chiefs_of_ontario_details_command(limit: int = 20) -> None:
     print(f"Errors: {error_count}")
 
     logger.info("Completed fetch-chiefs-of-ontario-details command.")
+
+
+@app.command("scrape-afn-feed")
+def scrape_afn_feed(limit: int = 25) -> None:
+    """Fetch recent Assembly of First Nations requests for proposals."""
+    with SessionLocal() as db:
+        results = ingest_afn_feed(db, limit=limit)
+
+    print("[bold green]Assembly of First Nations feed ingestion[/bold green]")
+    print(f"Total items processed: {len(results)}")
+    print(f"New items: {sum(1 for _, created in results if created)}")
+
+
+@app.command("fetch-afn-details")
+def fetch_afn_details_command(limit: int = 20) -> None:
+    """Fetch the full text of Assembly of First Nations postings."""
+    with SessionLocal() as db:
+        results = fetch_afn_details(db, limit=limit)
+
+    print("[bold green]Assembly of First Nations detail fetch[/bold green]")
+    print(f"Processed: {len(results)}")
+    print(f"Updated: {sum(1 for _, status in results if status == 'updated')}")
+    print(f"Errors: {sum(1 for _, status in results if status == 'error')}")
 
 
 @app.command("export-new-opportunities")

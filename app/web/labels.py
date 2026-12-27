@@ -18,6 +18,7 @@ SOURCE_LABELS = {
     "ontario_tenders": "Ontario Tenders",
     "nationtalk": "NationTalk",
     "chiefs_of_ontario": "Chiefs of Ontario",
+    "afn": "Assembly of First Nations",
 }
 
 # status -> (label, tone, explanation)

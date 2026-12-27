@@ -2,7 +2,7 @@
 
 Local RFP monitoring pipeline with a Typer CLI and a FastAPI review dashboard.
 
-Sources: CanadaBuys, Merx, Bids & Tenders, Ontario Tenders, NationTalk and Chiefs of Ontario.
+Sources: CanadaBuys, Merx, Bids & Tenders, Ontario Tenders, NationTalk, Chiefs of Ontario and Assembly of First Nations.
 Each source has three steps: ingest the feed, fetch detail pages, and analyze fit with the LLM.
 
 ## Setup
@@ -69,7 +69,7 @@ RUN_WORKER=false uvicorn app.web.main:app --host 0.0.0.0 --port 8000
 python main.py worker --threads 4   # repeat in as many processes as you want
 ```
 
-There are six sources, so more than six jobs never run at the same time. Use Postgres when
+There are seven sources, so more than seven jobs never run at the same time. Use Postgres when
 running several processes; SQLite is fine for one.
 
 Render pull request previews use the production database but never run jobs.

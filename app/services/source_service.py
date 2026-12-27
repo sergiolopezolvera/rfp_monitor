@@ -28,13 +28,16 @@ DEFAULT_SOURCES = [
         "base_url": "https://nationtalk.ca",
         "is_active": True,
     },
-        {
+    {
         "name": "chiefs_of_ontario",
         "base_url": "https://chiefs-of-ontario.org",
         "is_active": True,
     },
-
-
+    {
+        "name": "afn",
+        "base_url": "https://afn.ca",
+        "is_active": True,
+    },
 ]
 
 
